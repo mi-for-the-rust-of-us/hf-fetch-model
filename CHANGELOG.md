@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.1] — `du` names the links that do not resolve
+
 ### Added
 
 - **`hf-fm du --strict` exits non-zero when a repo's cache entry is a link
@@ -30,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`du` left out every repo behind a link that does not resolve**, so a disk
   swap made repos vanish without a word: with `D:` unplugged, the maintainer's
   cache listed 71 repos and 459.29 GiB instead of 73 and 618.86 GiB, and `du`
-  exited 0 (the [SSD-swap note](docs/roadmaps/cache-management-roadmap.md#v0131--du-names-the-links-that-do-not-resolve-the-2026-12-05-ssd-swap)).
+  exited 0 (the [SSD-swap note](docs/roadmaps/cache-management-roadmap.md#v0131--du-names-the-links-that-do-not-resolve-the-2026-12-05-ssd-swap-)).
   Such a repo is now listed last (its size cannot be read), so the other
   repos keep the indices 0.13.0 gave them, with `—` for its size and files
   and `TARGET MISSING` after its target. A footer line says

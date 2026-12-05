@@ -980,9 +980,9 @@ hf-fm cache move <REPO_ID|N> --back [--dry-run] [--yes] [--keep-original]
 
 ---
 
-### v0.13.1 — `du` names the links that do not resolve (the 2026-12-05 SSD swap)
+### v0.13.1 — `du` names the links that do not resolve (the 2026-12-05 SSD swap) ✓
 
-**Status: planned** for 2026-12-05.
+**Status: shipped** as v0.13.1 on 2026-12-05 (tag `v0.13.1`), the day of the note it answers.
 
 Asked for by the [SSD-swap note](../dogfooding-feedbacks/hf-fm-dogfooding-ssd-migration-dangling-junctions.md). The disk behind `D:` was replaced, and the two repos that v0.13.0's `cache move` had put there were copied to the new disk by robocopy. While the new disk was still `E:`, both junctions pointed at a `D:` that did not exist. `hf-fm du` then listed 71 repos and 459.29 GiB, exited 0 and said nothing; with `D:` back it listed 73 repos and 618.86 GiB. A user would conclude that `gpt2` and the 159 GiB CLT had never been downloaded, or had been deleted.
 
@@ -1023,6 +1023,13 @@ hf-fm du [--strict]
 **Acceptance.**
 - A release build in a temp `HF_HOME` on `C:` reproduces the note. A small repo is moved by `cache move` to `D:`, and its target is renamed away. `du` lists it last as `TARGET MISSING` with the footer, `--json` flags it, `--strict` exits non-zero, `du <N>`, `cache path`, `cache verify` and `status` say why, and `cache delete <N>` removes the link. Once the target is renamed back, everything is as before, and `--strict` exits 0.
 - On the maintainer's real cache, `du` is unchanged (73 repos, 618.86 GiB), and `cache verify gpt2` reports `10 not cached`.
+
+**Implementation notes (2026-12-05, before release).** What the code settled, and what it measured.
+- *Where the code lives.* `cache::relocated_target_missing` sits beside `relocated_target` in `src/cache.rs`; the binary's `target_missing` applies it to a listed repo, `print_target_missing_footer` and `strict_verdict` serve `du` and `du --tree`, and `unreadable_repo_error` gives `cache path`, `cache verify` and `status <repo>` one wording.
+- *Found while writing it, not in the plan.* A bare name such as `gpt2` was accepted only when `is_dir` held, which follows the link, so `du gpt2` on the note's own repo would have said it was not a valid repo ID; `is_cache_entry` now accepts a dangling link too. The `cache delete` preview of such a repo said "its 0 B stay at", and now says that whatever is behind the link cannot be reached and is not touched. The FAQ's table of contents lacked v0.13.0's "How do I move a model…" entry, added with the new one.
+- *Found by the end-to-end run, fixed before release* (`d9ac39b`). `cache gc`'s list of skipped relocated repos printed `0 B` for a dangling one; it reads `TARGET MISSING`, a display change only, so the out-of-scope line below holds for what gc does. And decision 2's "no existing index moves" holds only against 0.13.0, which left the repo out: with the disk present, the repos below the missing one's real size sit one place lower, since that size cannot be read while it is gone.
+- *Measured* (release build of `a2ca481`, temp `HF_HOME` on `C:`). `julien-c/dummy-unknown` was moved by `cache move` to `D:\hf-fm-e2e`, and that directory renamed away. `du` listed it as row 2 of 2 with `—`, its target and `TARGET MISSING`, `1.4 KiB  total (2 repos, 1 file)` and the footer, exit 0; `du --json` set `target_missing` on it alone; `du --strict` exited 1 with `1 repo behind a link that does not resolve (--strict)`; `du --tree`, `du 2`, `cache path 2`, `cache verify`, `status`, `status 2`, `cache delete 2 --dry-run` each gave the new wording, and `cache gc --dry-run` skipped it (its `0 B` there led to `d9ac39b`, whose label the CLI test checks). With the directory renamed back, `du --strict` exited 0, `cache verify` passed (3 SHA256 OK, 5 skipped, 0 not cached), and `--back` brought the repo home. On the real cache, `du` printed byte for byte what the installed 0.13.0 prints (73 repos, 618.86 GiB) and `du --strict` exited 0; `cache verify gpt2`, read through its junction from the new 4 TB disk, reported `26 files: 1 SHA256 OK, 0 mismatch, 15 skipped, 10 not cached`, the note's figures.
+- *Not tested:* a real unplugged disk (renaming the target stands in for it: either way the target cannot be read, which is all `Path::exists` asks); the `cfg(unix)` path, which is plain `std` with no new `cfg` code, beyond the Linux CI lane.
 
 **Out of scope:** re-pointing a link (v0.14.0); volume-GUID link targets (v0.14.0); any change to `cache gc`, which already skips such a repo; `status --strict`.
 

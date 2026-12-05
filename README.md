@@ -8,11 +8,11 @@
 
 A Rust library and CLI for downloading and inspecting HuggingFace models. Multi-connection parallel downloads, file filtering, checksum verification, retry — plus remote tensor-header inspection (`.safetensors`, NumPy `.npz`, `.gguf`, PyTorch `.pth`) and structural comparison between models, all without downloading weight data.
 
-> 🆕 **`0.13.0` moves a cached repo to another disk in one command, and the cache stays one cache.** `hf-fm cache move <repo> D:\hf-cache` copies the repo, hashing every file with SHA-256 as it is written and again when read back, then leaves a link in its place (a junction on Windows, which needs no administrator rights; a symlink elsewhere), so hf-fm, `hf-hub` and Python's `huggingface_hub` all keep finding it. On the maintainer's cache a 159 GiB repo moved from `C:` to `D:` in 14 minutes and re-verified against the Hub's hashes. An interrupted move resumes where it stopped, `--keep-original` keeps the original until you have checked the copy, `--back` brings a repo home, and `du` shows where every byte is. Also: `anamnesis` 0.7.11, so `inspect` opens a GGUF holding `F8_E4M3` tensors. See the [CHANGELOG](CHANGELOG.md).
+> 🆕 **`0.13.1` keeps a moved repo in sight when its disk goes missing.** A repo that `cache move` put on another disk lives behind a link that names that disk's drive letter. When the maintainer swapped that disk, `hf-fm du` left the two repos behind it out of its listing without a word (71 repos instead of 73), as if they had been deleted. Now it lists such a repo last as `TARGET MISSING`, says its bytes are not counted and what to do, and `du --strict` exits non-zero for scripts; `status`, `cache path` and `cache verify` name the dangling link instead of calling the repo uncached. `cache verify` says `not cached`, not `MISSING`, for files you never downloaded, and the docs gain a checklist for replacing the disk itself. See the [CHANGELOG](CHANGELOG.md).
+
+> 🚀 **`0.13.0` moves a cached repo to another disk in one command, and the cache stays one cache.** `hf-fm cache move <repo> D:\hf-cache` copies the repo, hashing every file with SHA-256 as it is written and again when read back, then leaves a link in its place (a junction on Windows, which needs no administrator rights; a symlink elsewhere), so hf-fm, `hf-hub` and Python's `huggingface_hub` all keep finding it. On the maintainer's cache a 159 GiB repo moved from `C:` to `D:` in 14 minutes and re-verified against the Hub's hashes. An interrupted move resumes where it stopped, `--keep-original` keeps the original until you have checked the copy, `--back` brings a repo home, and `du` shows where every byte is. Also: `anamnesis` 0.7.11, so `inspect` opens a GGUF holding `F8_E4M3` tensors. See the [CHANGELOG](CHANGELOG.md).
 
 > 🚀 **`0.12.6` gets back the space the Windows copies took, without deleting a model.** `hf-fm cache dedupe` compares each duplicated snapshot file with its blob byte for byte and replaces it with a hard link to that blob, so every model keeps every file and the second copy goes: on the maintainer's cache that was 154.16 GiB back in 1 min 34 s, `du` falling from 763 GiB to 609 GiB. `--dry-run` previews what each repo could reclaim, and every file left alone is named with its reason. New downloads on Windows no longer store LFS files twice, and `du` now recognises a hard link there, so a linked file is counted once. See the [CHANGELOG](CHANGELOG.md).
-
-> 🚀 **`0.12.5` tells you which part of your cache is the same bytes twice, and what moving a repo to another disk really freed.** On Windows `hf-hub` leaves a second full copy of every snapshot file beside its blob; on the maintainer's cache that was 154 GiB of 763 GiB, and no command said so. `hf-fm du` now has a `DUP` column, a footer and `--sort dup`, `du <repo>` splits the gap into duplicated copies, orphan blobs, partial downloads and bookkeeping, and `--verify-duplicates` hashes each copy against its blob. `du` also lists dataset and Space repos (`datasets/org/name`), takes bare names like `gpt2` and index numbers everywhere (`status` included), and shows a repo moved behind a junction or symlink with its target and a per-disk total. `cache delete` takes several repos, `--dry-run`, and `--with-target` to remove a relocated repo's bytes along with its link (by default only the link goes). See the [CHANGELOG](CHANGELOG.md).
 
 ## Table of contents
 
@@ -74,14 +74,14 @@ Without `--force`, a stale local registry index can cause `cargo install` to exi
 | `hf-fm diff-config <REPO_A> <REPO_B>` | Compare `config.json` architecture fields between two models |
 | `hf-fm discover` | Find new model families on the Hub |
 | `hf-fm download-file <REPO_ID> <FILE>` | Download a single file (or glob pattern) |
-| `hf-fm du [REPO_ID\|N]` | Show cache disk usage (by name or `#` index): models, datasets and Spaces, with the duplicated copies named |
+| `hf-fm du [REPO_ID\|N]` | Show cache disk usage (by name or `#` index): models, datasets and Spaces, with the duplicated copies named and links that do not resolve marked `TARGET MISSING` (`--strict` exits non-zero on one) |
 | `hf-fm inspect <REPO_ID> [FILE]` | Inspect tensor headers (names, shapes, dtypes) without downloading weights — safetensors/NPZ/GGUF/PTH remote or cached; add `--check-gpu [--context N]` for a GPU-fit verdict (with KV-cache budgeting), `--pick` to choose the file interactively, or `--cache-headers` to keep parsed remote headers on disk for the next run |
 | `hf-fm list-families` | List model families in local cache |
 | `hf-fm list-files <REPO_ID>` | List remote files (sizes, SHA256) without downloading |
 | `hf-fm peek <REPO_ID> <FILE>` | Print a small file's content (config, README, `.gz` sidecar) without downloading — `--head`/`--tail` bound the read, `--gunzip` decodes, `--max` caps the size (no tensor formats — use `inspect` for those) |
 | `hf-fm quants <REPO_ID>` | Aggregate a base model's quant sibling repos into one sorted table; add `--fits <SIZE> [--reserve <SIZE>]` for an offload-aware VRAM fit plan, and `--cache-headers` to reuse the headers it reads |
 | `hf-fm search <QUERY>` | Search the HuggingFace Hub for models |
-| `hf-fm status [REPO_ID]` | Per-repo: per-file download status (complete / partial / missing / excluded). With no `REPO_ID`: a table of all cached repos, each marked `ok` or `PARTIAL`. |
+| `hf-fm status [REPO_ID]` | Per-repo: per-file download status (complete / partial / missing / excluded). With no `REPO_ID`: a table of all cached repos, each marked `ok`, `PARTIAL` or `TARGET MISSING`. |
 
 See [CLI Reference](docs/cli-reference.md) for all flags and output examples.
 
@@ -436,6 +436,8 @@ $ hf-fm cache move mntss/clt-gemma-2-2b-2.5M D:\hf-cache --dry-run
   Then C:\Users\Eric JACOPIN\.cache\huggingface\hub\models--mntss--clt-gemma-2-2b-2.5M is replaced by a link, and the original is deleted.
   Dry run: nothing was copied or changed.
 ```
+
+The link names the other disk by its drive letter. Since 0.13.1, while that disk is unplugged or re-lettered, `du` lists the repo last as `TARGET MISSING` rather than leaving it out, and `du --strict` exits non-zero; the [CLI reference](docs/cli-reference.md#moving-the-disk-itself) has the checklist for replacing the disk itself.
 
 The [cache tutorial](docs/tutorials/clean-up-before-your-disk-fills.md) walks through all of it.
 

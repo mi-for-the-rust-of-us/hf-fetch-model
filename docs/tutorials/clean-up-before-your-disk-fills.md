@@ -4,7 +4,7 @@
 
 *~2,980 words · about 12 min read*
 
-<!-- Last updated: 2026-11-07, hf-fm v0.13.0 -->
+<!-- Last updated: 2026-12-05, hf-fm v0.13.1 -->
 
 <!--
 STYLE CONVENTIONS for editing this tutorial — keep growth consistent.
@@ -49,6 +49,12 @@ STYLE CONVENTIONS for editing this tutorial — keep growth consistent.
    v0.13.0 (2026-11-07) adds the cache move preview, a --dry-run of the
    cache's largest repo on the same machine (it reads only; the repo was not
    moved), captured from a --release build of main.
+
+   v0.13.1 (2026-12-05) edits the cache verify block in place, MISSING to
+   "not cached" on its row and in its summary, which is the only change the
+   release makes to that output (checked against `cache verify gpt2` from a
+   --release build); it was not recaptured. The TARGET MISSING row is
+   described in prose, without a captured block.
 3. Safety: every destructive command appears with --dry-run, or with its
    confirmation prompt visible and answered `n`. Never paste an output
    that shows an actual deletion the reader did not see previewed first.
