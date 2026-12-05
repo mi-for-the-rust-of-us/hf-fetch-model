@@ -318,13 +318,14 @@ let report = cache::apply_move_with_progress(&plan, false, |event| {
 println!("copied {} bytes, {} resumed", report.copied_bytes, report.resumed_bytes);
 ```
 
-A moved repo depends on the disk it was moved to. While that disk is unplugged or has another drive letter, the link in the cache leads nowhere and every size reads `0`; `cache::relocated_target_missing` (or `cache::repo_relocated_target_missing` by repo ID, since v0.13.1) tells that case from an empty repo, as `hf-fm du` does when it marks the row `TARGET MISSING`:
+A moved repo depends on the disk it was moved to. While that disk is unplugged or has another drive letter, the link in the cache leads nowhere and every size reads `0`; `cache::relocated_target_missing` and its by-ID twin `cache::repo_relocated_target_missing` (both since v0.13.1) tell that case from an empty repo, as `hf-fm du` does when it marks the row `TARGET MISSING`:
 
 ```rust
 use hf_fetch_model::cache;
 
 if cache::repo_relocated_target_missing(cache::RepoType::Model, "gpt2")? {
-    let target = cache::repo_relocated_to(cache::RepoType::Model, "gpt2")?;
-    eprintln!("gpt2 links to {target:?}, which does not resolve");
+    if let Some(target) = cache::repo_relocated_to(cache::RepoType::Model, "gpt2")? {
+        eprintln!("gpt2 links to {}, which does not resolve", target.display());
+    }
 }
 ```

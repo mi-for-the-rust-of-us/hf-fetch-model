@@ -4064,7 +4064,7 @@ fn strict_verdict(strict: bool, missing: usize) -> Result<(), FetchError> {
     }
     Err(FetchError::InvalidArgument(format!(
         "{missing} {} behind {} not resolve (--strict)",
-        pluralize(missing, "repo", "repos"),
+        pluralize(missing, "repo is", "repos are"),
         pluralize(missing, "a link that does", "links that do")
     )))
 }
@@ -4454,6 +4454,10 @@ fn run_du(
 ///
 /// Since v0.12.5 a gap with the bytes on disk the larger is attributed in
 /// numbers, by [`du_repo_figures`], rather than named.
+///
+/// Since v0.13.1 a repo behind a link that does not resolve gets a line
+/// saying so instead of "No cached files found", and `strict` fails the
+/// command after its output for such a repo (`du <repo> --strict`).
 // EXPLICIT: sequential pipeline (scan, list, total, attribute the gap); splitting it hides the flow
 #[allow(clippy::too_many_lines)]
 fn run_du_repo(
@@ -5931,7 +5935,8 @@ fn resolve_delete_targets(
 
 /// Prints one `cache delete` target's preview: its size and file count, what
 /// stays in the shared blob store, and, for a relocated repo, what happens to
-/// the bytes behind its link.
+/// the bytes behind its link. A repo whose link does not resolve gets no
+/// size or file count, which would read `0` (since v0.13.1).
 fn print_delete_preview(t: &DeleteTarget) {
     if t.target_missing {
         // Its zeros are an unreadable target, not an empty repo: no figure.
@@ -12403,6 +12408,11 @@ struct StatusRepoSummaryJson {
     size: u64,
     /// Whether the repo has incomplete `.chunked.part` downloads.
     has_partial: bool,
+    /// `true` when the repo's cache entry is a link that does not resolve,
+    /// so `file_count` and `size` read `0` whatever it holds; the text view's
+    /// `TARGET MISSING` (new in v0.13.1). Omitted when `false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    target_missing: bool,
 }
 
 /// Top-level shape for `status --json` (all repos).
@@ -12477,6 +12487,7 @@ fn print_status_all_json(
             file_count: s.file_count,
             size: s.total_size,
             has_partial: s.has_partial,
+            target_missing: target_missing(s, cache_dir),
         })
         .collect();
     let result = StatusAllJson {
@@ -13843,12 +13854,12 @@ mod tests {
         assert!(strict_verdict(true, 0).is_ok(), "nothing to report");
         let one = strict_verdict(true, 1).unwrap_err().to_string();
         assert!(
-            one.contains("1 repo behind a link that does not resolve (--strict)"),
+            one.contains("1 repo is behind a link that does not resolve (--strict)"),
             "got {one:?}"
         );
         let two = strict_verdict(true, 2).unwrap_err().to_string();
         assert!(
-            two.contains("2 repos behind links that do not resolve (--strict)"),
+            two.contains("2 repos are behind links that do not resolve (--strict)"),
             "got {two:?}"
         );
     }

@@ -5995,7 +5995,7 @@ fn du_lists_a_repo_behind_a_dangling_link_last_and_says_so() {
         let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args(args));
         assert!(!success, "{args:?} fails on a dangling link");
         assert!(
-            stderr.contains("1 repo behind a link that does not resolve (--strict)"),
+            stderr.contains("1 repo is behind a link that does not resolve (--strict)"),
             "{args:?}: the error counts them, got:\n{stderr}"
         );
         assert!(!stdout.is_empty(), "{args:?}: after the usual output");
@@ -6013,6 +6013,12 @@ fn du_lists_a_repo_behind_a_dangling_link_last_and_says_so() {
     assert!(
         !stdout.contains("TARGET MISSING") && stdout.contains("total (2 repos, 2 files)"),
         "and du reads as before, got:\n{stdout}"
+    );
+    let entry = du_json_entry(dir.path(), "test-org/moved", "model");
+    assert_eq!(
+        entry.get("target_missing"),
+        None,
+        "the JSON key goes with the dangling link"
     );
 }
 
@@ -6058,6 +6064,23 @@ fn commands_name_a_dangling_link_instead_of_calling_the_repo_uncached() {
             .any(|l| l.contains("test-org/moved") && l.ends_with("  TARGET MISSING")),
         "status no longer calls it ok, got:\n{stdout}"
     );
+    let (stdout, stderr, success) = run(hf_fm()
+        .env("HF_HOME", dir.path())
+        .args(["status", "--json"]));
+    assert!(success, "status --json should succeed: {stderr}");
+    let repos = parse_json(&stdout)
+        .get("repos")
+        .and_then(Value::as_array)
+        .cloned()
+        .expect("repos array");
+    let flag = |id: &str| {
+        repos
+            .iter()
+            .find(|r| r.get("repo_id").and_then(Value::as_str) == Some(id))
+            .and_then(|r| r.get("target_missing").cloned())
+    };
+    assert_eq!(flag("test-org/moved"), Some(Value::Bool(true)), "{stdout}");
+    assert_eq!(flag("test-org/kept"), None, "absent when false: {stdout}");
 
     let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args([
         "cache",

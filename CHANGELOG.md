@@ -27,38 +27,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   disk the old letter before reconnecting the old one, or every link resolves
   to the old copy again.
 
-### Fixed
-
-- **`du` left out every repo behind a link that does not resolve**, so a disk
-  swap made repos vanish without a word: with `D:` unplugged, the maintainer's
-  cache listed 71 repos and 459.29 GiB instead of 73 and 618.86 GiB, and `du`
-  exited 0 (the [SSD-swap note](docs/roadmaps/cache-management-roadmap.md#v0131--du-names-the-links-that-do-not-resolve-the-2026-12-05-ssd-swap-)).
-  Such a repo is now listed last (its size cannot be read), so the other
-  repos keep the indices 0.13.0 gave them, with `—` for its size and files
-  and `TARGET MISSING` after its target. A footer line says
-  that its bytes are not counted and what to do. `--json` sets
-  `"target_missing": true` on it (in `du`, `du --tree` and `du <repo>`), and
-  `du --tree` and `du <repo>` say the same.
-- **The other commands no longer call such a repo uncached.** `cache path`,
-  `cache verify` and `status <repo>` fail with an error naming the link and
-  its target. `status` shows `TARGET MISSING` instead of `ok`, and so does
-  the list of relocated repos `cache gc` skips, instead of `0 B`. The
-  `cache delete` preview gives no `0 B` size and says that whatever is behind
-  the link is not touched. A root-level repo behind such a link is accepted
-  by its bare name (`du gpt2` said it was not a valid repo ID).
-- **`Cargo.lock` takes `url` 2.5.9 ([RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592))
-  and `pin-project-lite` 0.2.19** (every earlier release was yanked), for
-  `cargo install --locked`.
-
 ### Changed
 
 - **`cache verify` says `not cached` instead of `MISSING`** for a file on the
   Hub that was never downloaded, on each line and in the summary
   (`… 15 skipped, 10 not cached`). "MISSING" read as "lost". The exit status
   is unchanged, and `status` keeps its `MISSING` column.
+- **`du` lists every relocated repo, whatever its size**, so a link to an
+  empty directory shows as a `0 B` row instead of being left out.
 - **`Cargo.toml` drops `homepage`**, which repeated `repository`; Rust 1.100's
   cargo warns that `package.homepage is redundant with package.repository`.
   crates.io still links the repository.
+
+### Fixed
+
+- **`du` left out every repo behind a link that does not resolve**, so a disk
+  swap made repos vanish without a word: with `D:` unplugged, the maintainer's
+  cache listed 71 repos and 459.29 GiB instead of 73 and 618.86 GiB, and `du`
+  exited 0 (the [roadmap entry for the SSD-swap note](docs/roadmaps/cache-management-roadmap.md#v0131--du-names-the-links-that-do-not-resolve-the-2026-12-05-ssd-swap-)).
+  Such a repo is now listed after every repo with bytes (its size cannot be
+  read), so those keep the indices 0.13.0 gave them, with `—` for its size
+  and files and `TARGET MISSING` after its target. A footer line says that
+  its bytes are not counted and what to do. `--json` sets
+  `"target_missing": true` on it (in `du`, `du --tree` and `du <repo>`), and
+  `du --tree` and `du <repo>` say the same.
+- **`cache path`, `cache verify` and `status <repo>` no longer call such a
+  repo uncached**: they fail with an error naming the link and its target.
+  `status` shows `TARGET MISSING` instead of `ok` (`"target_missing": true`
+  in `status --json`), and so does the list of relocated repos `cache gc`
+  skips, instead of `0 B`. The `cache delete` preview gives no `0 B` size
+  and says that whatever is behind the link is not touched. A root-level
+  repo behind such a link is accepted by its bare name (`du gpt2` said it
+  was not a valid repo ID). `inspect --cached` still reports such a repo as
+  having no cached files.
+- **`Cargo.lock` picks up the dependency updates made since 0.13.0**, which
+  reach `cargo install --locked`: among them `url` 2.5.9
+  ([RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592)) and
+  `pin-project-lite` 0.2.19 (every earlier release was yanked). `quinn-udp`
+  0.5.16 ([RUSTSEC-2026-0538](https://rustsec.org/advisories/RUSTSEC-2026-0538))
+  is locked too, though it is never compiled into hf-fm.
 
 ## [0.13.0] — `cache move` relocates a repo to another disk
 

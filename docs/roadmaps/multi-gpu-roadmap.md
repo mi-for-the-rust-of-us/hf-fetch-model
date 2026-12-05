@@ -1,7 +1,7 @@
 # Multi-GPU Roadmap
 
 **Date:** October 31, 2026
-**Status:** Proposed; waits on a second GPU in the maintainer's machine. Renumbered v0.15.0 on 2026-12-05, when v0.13.1 and v0.14.0 took the [SSD-swap report](cache-management-roadmap.md#v0131--du-names-the-links-that-do-not-resolve-the-2026-12-05-ssd-swap-) (it was v0.13.0 until 2026-10-31, then v0.14.0)
+**Status:** Proposed; waits on a second GPU in the maintainer's machine. Renumbered v0.15.0 on 2026-12-05, when v0.14.0 took `cache move --relink`, the half of the [SSD-swap report](cache-management-roadmap.md#v0140--cache-move---relink-and-junctions-that-follow-their-disk) that a patch could not carry (it was v0.13.0 until 2026-10-31, then v0.14.0)
 **Context:** `inspect --check-gpu` reads one device and gives one verdict. This roadmap covers the release that widens it to every device and to a sweep of context lengths, plus the per-process and gated-repo features of the same family. It was a section of the [cache-management roadmap](cache-management-roadmap.md), which is the release plan for v0.9.2 to v0.12.x; it moved here on 2026-10-31, when that file passed 900 lines and its next three releases (v0.12.4 to v0.12.6) were not about GPUs.
 
 ---

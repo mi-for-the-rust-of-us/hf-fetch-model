@@ -2,7 +2,7 @@
 
 *See what the HuggingFace cache holds, decide what to keep, and reclaim the rest — with a dry-run before anything is deleted.*
 
-*~2,980 words · about 12 min read*
+*~3,130 words · about 13 min read*
 
 <!-- Last updated: 2026-12-05, hf-fm v0.13.1 -->
 
