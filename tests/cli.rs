@@ -5907,6 +5907,190 @@ fn cache_delete_with_target_on_a_dangling_link_points_at_the_flagless_form() {
 }
 
 // -----------------------------------------------------------------------
+// v0.13.1: links that do not resolve (the 2026-12-05 SSD-swap note)
+// -----------------------------------------------------------------------
+
+/// The footer line `du` and `du --tree` print for one repo behind a link that
+/// does not resolve, asserted whole so a lost line continuation shows.
+const ONE_TARGET_MISSING_FOOTER: &str = "  TARGET MISSING = 1 repo is behind a link that does \
+    not resolve, so its bytes are not counted above. Reconnect the disk under the same drive \
+    letter or mount point; `hf-fm cache delete <N>` removes only the link.";
+
+/// With the disk behind a relocated repo gone, `du` lists the repo last and
+/// says why it reads as empty, instead of dropping it (it listed 71 repos of
+/// 73, and exited 0 without a word). Once the target is back, all is as before.
+#[test]
+fn du_lists_a_repo_behind_a_dangling_link_last_and_says_so() {
+    let dir = temp_hf_home();
+    let Some(target) = stage_relocated_repo(dir.path(), "models--test-org--moved") else {
+        return;
+    };
+    stage_blob_and_copy(
+        dir.path(),
+        "models--test-org--kept",
+        "e2",
+        "model.bin",
+        4096,
+    );
+    let away = dir.path().join("away");
+    std::fs::rename(&target, &away).expect("the disk behind the link goes away");
+
+    let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).arg("du"));
+    assert!(success, "du still exits 0 without --strict: {stderr}");
+    let rows: Vec<&str> = stdout.lines().filter(|l| l.contains("test-org/")).collect();
+    assert_eq!(rows.len(), 2, "both repos are listed, got:\n{stdout}");
+    assert!(
+        rows.first().is_some_and(|r| r.contains("test-org/kept")),
+        "the readable repo keeps index 1, got:\n{stdout}"
+    );
+    assert!(
+        rows.get(1).is_some_and(|r| r.trim_start().starts_with('2')
+            && r.contains("test-org/moved")
+            && r.contains('\u{2014}')
+            && r.contains('\u{2192}')
+            && r.ends_with("  TARGET MISSING")),
+        "the dangling one comes last, with no size and its target, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("total (2 repos, 1 file)"),
+        "it counts as a repo, not as files, got:\n{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|l| l == ONE_TARGET_MISSING_FOOTER),
+        "the footer says why and what to do, got:\n{stdout}"
+    );
+
+    let entry = du_json_entry(dir.path(), "test-org/moved", "model");
+    assert_eq!(entry.get("target_missing"), Some(&Value::Bool(true)));
+    let kept = du_json_entry(dir.path(), "test-org/kept", "model");
+    assert_eq!(kept.get("target_missing"), None, "absent when false");
+
+    let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args(["du", "--tree"]));
+    assert!(success, "du --tree should succeed: {stderr}");
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.contains("test-org/moved") && l.ends_with("  TARGET MISSING")),
+        "the tree marks the branch, got:\n{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|l| l == ONE_TARGET_MISSING_FOOTER),
+        "and prints the same footer, got:\n{stdout}"
+    );
+
+    let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args(["du", "2"]));
+    assert!(success, "du <N> should succeed: {stderr}");
+    assert!(
+        stdout.contains("which does not resolve (TARGET MISSING)")
+            && !stdout.contains("No cached files found"),
+        "the drill-down says the link does not resolve, got:\n{stdout}"
+    );
+
+    for args in [
+        &["du", "--strict"][..],
+        &["du", "--tree", "--strict"][..],
+        &["du", "--json", "--strict"][..],
+        &["du", "test-org/moved", "--strict"][..],
+    ] {
+        let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args(args));
+        assert!(!success, "{args:?} fails on a dangling link");
+        assert!(
+            stderr.contains("1 repo behind a link that does not resolve (--strict)"),
+            "{args:?}: the error counts them, got:\n{stderr}"
+        );
+        assert!(!stdout.is_empty(), "{args:?}: after the usual output");
+    }
+    let (_, stderr, success) =
+        run(hf_fm()
+            .env("HF_HOME", dir.path())
+            .args(["du", "test-org/kept", "--strict"]));
+    assert!(success, "--strict on a readable repo passes: {stderr}");
+
+    std::fs::rename(&away, &target).expect("the disk comes back");
+    let (stdout, stderr, success) =
+        run(hf_fm().env("HF_HOME", dir.path()).args(["du", "--strict"]));
+    assert!(success, "--strict passes once the link resolves: {stderr}");
+    assert!(
+        !stdout.contains("TARGET MISSING") && stdout.contains("total (2 repos, 2 files)"),
+        "and du reads as before, got:\n{stdout}"
+    );
+}
+
+/// The commands that read a repo's files say that its link does not
+/// resolve, rather than that it is not cached; `status` stops calling it
+/// `ok`; `cache delete` previews only the link.
+#[test]
+fn commands_name_a_dangling_link_instead_of_calling_the_repo_uncached() {
+    let dir = temp_hf_home();
+    let Some(target) = stage_relocated_repo(dir.path(), "models--test-org--moved") else {
+        return;
+    };
+    std::fs::remove_dir_all(&target).expect("the bytes behind the link go away");
+
+    for args in [
+        &["cache", "path", "test-org/moved"][..],
+        &["cache", "verify", "test-org/moved"][..],
+        &["status", "test-org/moved"][..],
+    ] {
+        let (_, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args(args));
+        assert!(!success, "{args:?} cannot read the repo");
+        assert!(
+            stderr.contains("test-org/moved is a link that does not resolve (it points to")
+                && !stderr.contains("is not cached"),
+            "{args:?}: the error names the link, got:\n{stderr}"
+        );
+    }
+
+    let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).arg("status"));
+    assert!(success, "status should succeed: {stderr}");
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.contains("test-org/moved") && l.ends_with("  TARGET MISSING")),
+        "status no longer calls it ok, got:\n{stdout}"
+    );
+
+    let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args([
+        "cache",
+        "delete",
+        "test-org/moved",
+        "--dry-run",
+    ]));
+    assert!(success, "the preview should succeed: {stderr}");
+    assert!(
+        stdout.contains("TARGET MISSING")
+            && stdout.contains("cannot be reached now, and is not touched")
+            && !stdout.contains("(0 B, 0 files)"),
+        "the preview gives the unreadable target no size, got:\n{stdout}"
+    );
+}
+
+/// A root-level repo such as `gpt2` is addressed by its bare name, which
+/// used to be accepted only when its directory could be read: behind a
+/// dangling link, `du gpt2` said it was not a valid repo ID.
+#[test]
+fn a_bare_name_resolves_behind_a_dangling_link() {
+    let dir = temp_hf_home();
+    stage_blob_and_copy(dir.path(), "models--gpt2", "e1", "model.bin", 4096);
+    let hub = dir.path().join("hub");
+    let target = dir.path().join("elsewhere").join("models--gpt2");
+    std::fs::create_dir_all(target.parent().expect("a parent")).expect("create target parent");
+    std::fs::rename(hub.join("models--gpt2"), &target).expect("move the repo out");
+    if !try_dir_link(&target, &hub.join("models--gpt2")) {
+        eprintln!("skipped: this platform refuses directory links");
+        return;
+    }
+    std::fs::remove_dir_all(&target).expect("the bytes behind the link go away");
+
+    let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args(["du", "gpt2"]));
+    assert!(success, "du gpt2 should resolve the bare name: {stderr}");
+    assert!(
+        stdout.contains("Relocated: gpt2 is a link to") && stdout.contains("does not resolve"),
+        "and say what it is, got:\n{stdout}"
+    );
+}
+
+// -----------------------------------------------------------------------
 // Gaps closed before the v0.12.5 release
 // -----------------------------------------------------------------------
 

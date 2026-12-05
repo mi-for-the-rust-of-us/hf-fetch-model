@@ -512,6 +512,15 @@ See also: hf-fm list-families, hf-fm discover")]
         /// Output disk usage as JSON (flat by default; `--tree` nests files per repo).
         #[arg(long)]
         json: bool,
+        /// Exit non-zero when a repo's cache entry is a link that does not
+        /// resolve (`TARGET MISSING`), after the usual output.
+        ///
+        /// A repo moved to another disk by `cache move` is a link to it; if
+        /// that disk is unplugged or gets another drive letter, the repo reads
+        /// as empty. Without this flag `du` still lists and flags it, and
+        /// exits 0. With a repo argument, only that repo is checked.
+        #[arg(long)]
+        strict: bool,
     },
     /// Inspect tensor file headers (`.safetensors` / `.npz` / `.gguf` / `.pth`, remote or cached).
     ///
@@ -1283,10 +1292,17 @@ fn run(cli: Cli) -> Result<(), FetchError> {
             sort: _, // EXPLICIT: clap conflicts_with rejects --sort alongside repo_id
             verify_duplicates,
             json,
+            strict,
         }) => {
             // BORROW: explicit .as_str() instead of Deref coercion
             let (repo_type, resolved) = resolve_repo_arg(repo_id.as_str())?;
-            run_du_repo(repo_type, resolved.as_str(), verify_duplicates, json)
+            run_du_repo(
+                repo_type,
+                resolved.as_str(),
+                verify_duplicates,
+                json,
+                strict,
+            )
         }
         Some(Commands::Du {
             repo_id: None,
@@ -1295,7 +1311,8 @@ fn run(cli: Cli) -> Result<(), FetchError> {
             sort: _, // EXPLICIT: clap conflicts_with rejects --sort alongside --tree
             verify_duplicates: _, // EXPLICIT: clap conflicts_with rejects --verify-duplicates alongside --tree
             json,
-        }) => run_du_tree(age, json),
+            strict,
+        }) => run_du_tree(age, json, strict),
         Some(Commands::Du {
             repo_id: None,
             age,
@@ -1303,7 +1320,14 @@ fn run(cli: Cli) -> Result<(), FetchError> {
             sort,
             verify_duplicates,
             json,
-        }) => run_du(age, sort.unwrap_or(DuSort::Size), verify_duplicates, json),
+            strict,
+        }) => run_du(
+            age,
+            sort.unwrap_or(DuSort::Size),
+            verify_duplicates,
+            json,
+            strict,
+        ),
         // BORROW: explicit .as_str()/.as_deref() for owned → borrowed conversions
         Some(Commands::Inspect {
             repo_id,
@@ -3590,6 +3614,15 @@ fn run_status_all(json: bool) -> Result<(), FetchError> {
     println!("  {:-<rw$} {:-<5}  {:-<10}  {:-<8}", "", "", "", "");
 
     for s in &summaries {
+        // A repo behind a link that does not resolve reads as zero files and
+        // bytes; it shows neither figure, and says why (since v0.13.1).
+        if target_missing(s, &cache_dir) {
+            println!(
+                "  {:<rw$} {:>5}  {:>10}  TARGET MISSING",
+                s.repo_id, "\u{2014}", "\u{2014}"
+            );
+            continue;
+        }
         let status_label = if s.has_partial { "PARTIAL" } else { "ok" };
         println!(
             "  {:<rw$} {:>5}  {:>10}  {}",
@@ -3650,14 +3683,14 @@ fn resolve_repo_arg(arg: &str) -> Result<(cache::RepoType, String), FetchError> 
 
     // A bare name: a cached root-level repo such as `gpt2`.
     let cache_dir = cache::hf_cache_dir()?;
-    if cache_layout::repo_dir(&cache_dir, arg).is_dir() {
+    if is_cache_entry(&cache_layout::repo_dir(&cache_dir, arg)) {
         // BORROW: explicit .to_owned() for &str → owned String
         return Ok((cache::RepoType::Model, arg.to_owned()));
     }
     // A bare name that only a dataset or Space has gets the way to ask for it.
     let elsewhere = [cache::RepoType::Dataset, cache::RepoType::Space]
         .into_iter()
-        .find(|&t| cache_layout::repo_dir_for(&cache_dir, t, arg).is_dir());
+        .find(|&t| is_cache_entry(&cache_layout::repo_dir_for(&cache_dir, t, arg)));
     if let Some(repo_type) = elsewhere {
         return Err(FetchError::InvalidArgument(format!(
             "\"{arg}\" is not a cached model (but {} is a cached {})",
@@ -3669,6 +3702,13 @@ fn resolve_repo_arg(arg: &str) -> Result<(cache::RepoType, String), FetchError> 
     Err(FetchError::InvalidArgument(format!(
         "\"{arg}\" is not a valid repo ID (expected \"org/model\", or the bare name of a cached repo) or numeric index"
     )))
+}
+
+/// Whether `repo_dir` is a repo's entry in the cache: a directory, or a link
+/// to one, including a link whose target cannot be reached (its disk
+/// unplugged), which `is_dir` alone would miss since it follows the link.
+fn is_cache_entry(repo_dir: &Path) -> bool {
+    repo_dir.is_dir() || cache::relocated_target_missing(repo_dir)
 }
 
 /// Resolves a 1-based `du` index against `summaries`, the listing `du` printed.
@@ -3812,12 +3852,20 @@ enum DuSort {
 /// --cache-headers` on a repo never downloaded) is not zero-byte, since its
 /// sidecar counts, so it is listed: `du` is where a user finds it.
 ///
+/// A relocated repo is listed whatever its size (since v0.13.1). One whose
+/// link does not resolve walks to zero bytes and zero files, and dropping it
+/// made a disk swap look like two repos deleted (the 2026-12-05 dogfooding
+/// note); `du` marks it with [`target_missing`]. Its zero bytes sort it after
+/// every repo with bytes, so no other repo's index moves.
+///
 /// # Errors
 ///
 /// Returns [`FetchError::Io`] if the cache directory cannot be read.
 fn du_listing() -> Result<Vec<cache::CachedModelSummary>, FetchError> {
     let mut summaries = cache::cache_summary_all()?;
-    summaries.retain(|s| s.total_size > 0 || s.file_count > 0 || s.has_partial);
+    summaries.retain(|s| {
+        s.total_size > 0 || s.file_count > 0 || s.has_partial || s.relocated_to.is_some()
+    });
     summaries.sort_by_key(|s| std::cmp::Reverse(s.total_size));
     Ok(summaries)
 }
@@ -3953,19 +4001,88 @@ fn print_duplicate_verification(v: &DuplicateVerification) {
 }
 
 /// The marker `du` prints after the row of a relocated repo: an arrow and the
-/// directory its cache entry links to, or nothing for an ordinary repo.
-fn relocation_marker(relocated_to: Option<&Path>) -> String {
+/// directory its cache entry links to, then `TARGET MISSING` when
+/// `target_missing` (the link does not resolve), or nothing for an ordinary
+/// repo.
+fn relocation_marker(relocated_to: Option<&Path>, target_missing: bool) -> String {
     relocated_to.map_or_else(String::new, |target| {
-        format!("  \u{2192} {}", target.display())
+        let missing = if target_missing {
+            "  TARGET MISSING"
+        } else {
+            ""
+        };
+        format!("  \u{2192} {}{missing}", target.display())
     })
 }
 
+/// Whether a listed repo's cache entry is a link whose target cannot be
+/// reached (new in v0.13.1): the disk it was moved to is unplugged or has
+/// another letter, or the target was deleted or renamed. Such a repo reads as
+/// zero bytes and zero files, which are not its real size.
+fn target_missing(summary: &cache::CachedModelSummary, cache_dir: &Path) -> bool {
+    summary.relocated_to.is_some()
+        && cache::relocated_target_missing(&cache_layout::repo_dir_for(
+            cache_dir,
+            summary.repo_type,
+            // BORROW: explicit .as_str() instead of Deref coercion
+            summary.repo_id.as_str(),
+        ))
+}
+
+/// Prints `du`'s footer line for the repos behind links that do not resolve,
+/// when there are any: how many, that their bytes are not in the total, and
+/// what to do about it.
+fn print_target_missing_footer(missing: usize) {
+    if missing == 0 {
+        return;
+    }
+    let (count, are, links) = if missing == 1 {
+        (String::from("1 repo"), "is", "a link that does")
+    } else {
+        (format!("{missing} repos"), "are", "links that do")
+    };
+    println!(
+        "  TARGET MISSING = {count} {are} behind {links} not resolve, so {} bytes are \
+         not counted above. Reconnect the disk under the same drive letter or mount \
+         point; `hf-fm cache delete <N>` removes only the link.",
+        if missing == 1 { "its" } else { "their" }
+    );
+}
+
+/// The `--strict` verdict on a listing: an error naming how many repos are
+/// behind links that do not resolve, or `Ok` when there are none or `strict`
+/// is off.
+///
+/// # Errors
+///
+/// Returns [`FetchError::InvalidArgument`] when `strict` and `missing > 0`.
+fn strict_verdict(strict: bool, missing: usize) -> Result<(), FetchError> {
+    if !strict || missing == 0 {
+        return Ok(());
+    }
+    Err(FetchError::InvalidArgument(format!(
+        "{missing} {} behind {} not resolve (--strict)",
+        pluralize(missing, "repo", "repos"),
+        pluralize(missing, "a link that does", "links that do")
+    )))
+}
+
 /// Prints the line that tells a relocated repo's drill-down where its bytes
-/// are, when its cache entry is a link.
-fn print_relocation(address: &str, relocated_to: Option<&Path>) {
+/// are, when its cache entry is a link, and that they cannot be reached when
+/// `target_missing`.
+fn print_relocation(address: &str, relocated_to: Option<&Path>, target_missing: bool) {
     let Some(target) = relocated_to else {
         return;
     };
+    if target_missing {
+        println!(
+            "  Relocated: {address} is a link to {}, which does not resolve \
+             (TARGET MISSING): its disk may be unplugged or have another drive \
+             letter, so none of its files can be read\n",
+            target.display()
+        );
+        return;
+    }
     let volume = target
         .canonicalize()
         .ok()
@@ -4072,12 +4189,29 @@ fn print_duplicate_footer(
 /// cache without any (every pointer a symlink) prints exactly as it did
 /// before the column existed. Under `--sort dup` the `#` stays the repo's
 /// rank by size, which is what `du <N>` takes.
-// EXPLICIT: sequential pipeline (list, verify, size the columns, print rows, print footers); splitting it hides the flow
-#[allow(clippy::too_many_lines)]
-fn run_du(age: bool, sort: DuSort, verify: bool, json: bool) -> Result<(), FetchError> {
+///
+/// A repo behind a link that does not resolve prints `—` for its size and
+/// files, and `TARGET MISSING` after its target; with `strict`, the command
+/// fails after its output when there is one (since v0.13.1).
+// EXPLICIT: sequential pipeline (list, verify, size the columns, print rows, print footers); splitting it hides the flow.
+// The bools are `du`'s clap flags, passed one to one.
+#[allow(clippy::too_many_lines, clippy::fn_params_excessive_bools)]
+fn run_du(
+    age: bool,
+    sort: DuSort,
+    verify: bool,
+    json: bool,
+    strict: bool,
+) -> Result<(), FetchError> {
     let cache_dir = cache::hf_cache_dir()?;
 
     let summaries = du_listing()?;
+    // Parallel to `summaries`: whether each repo's link does not resolve.
+    let missing: Vec<bool> = summaries
+        .iter()
+        .map(|s| target_missing(s, &cache_dir))
+        .collect();
+    let missing_count = missing.iter().filter(|&&m| m).count();
     let store = cache::shared_store_size()?;
     let verification = if verify {
         // BORROW: explicit .as_str() instead of Deref coercion
@@ -4101,18 +4235,20 @@ fn run_du(age: bool, sort: DuSort, verify: bool, json: bool) -> Result<(), Fetch
 
     if json {
         // `--sort dup` orders the JSON `repos` too, by the same key.
-        let mut ordered: Vec<&cache::CachedModelSummary> = summaries.iter().collect();
+        let mut ordered: Vec<(&cache::CachedModelSummary, bool)> =
+            summaries.iter().zip(missing.iter().copied()).collect();
         if matches!(sort, DuSort::Dup) {
-            ordered.sort_by_key(|s| std::cmp::Reverse(s.duplicated_bytes));
+            ordered.sort_by_key(|&(s, _)| std::cmp::Reverse(s.duplicated_bytes));
         }
-        return print_du_json(
+        print_du_json(
             &ordered,
             store,
             &cache_dir,
             verification,
             volumes,
             &move_leftovers()?,
-        );
+        )?;
+        return strict_verdict(strict, missing_count);
     }
 
     println!("Cache: {}\n", cache_dir.display());
@@ -4125,19 +4261,20 @@ fn run_du(age: bool, sort: DuSort, verify: bool, json: bool) -> Result<(), Fetch
     }
 
     // Each row keeps its rank by size: that is the index `du <N>` takes.
-    let mut rows: Vec<(usize, &cache::CachedModelSummary)> = summaries
+    let mut rows: Vec<(usize, &cache::CachedModelSummary, bool)> = summaries
         .iter()
+        .zip(missing.iter().copied())
         .enumerate()
-        .map(|(i, s)| (i + 1, s))
+        .map(|(i, (s, m))| (i + 1, s, m))
         .collect();
     if matches!(sort, DuSort::Dup) {
-        rows.sort_by_key(|&(rank, s)| (std::cmp::Reverse(s.duplicated_bytes), rank));
+        rows.sort_by_key(|&(rank, s, _)| (std::cmp::Reverse(s.duplicated_bytes), rank));
     }
 
     // Compute REPO column width from the longest repo address (minimum 48).
     let addresses: Vec<String> = rows
         .iter()
-        .map(|(_, s)| s.repo_type.address(&s.repo_id))
+        .map(|(_, s, _)| s.repo_type.address(&s.repo_id))
         .collect();
     let repo_width = addresses.iter().map(String::len).max().unwrap_or(0).max(48);
 
@@ -4146,15 +4283,23 @@ fn run_du(age: bool, sort: DuSort, verify: bool, json: bool) -> Result<(), Fetch
     // alternatives — see `format_repo_size_cell`) so the SIZE column can
     // size itself to the widest cell, the same dynamic-width convention
     // every other hf-fm table uses.
+    // A repo behind a link that does not resolve has no size to show: its
+    // zero bytes are an unreadable target, not an empty repo.
     let size_cells: Vec<String> = rows
         .iter()
-        .map(|(_, s)| format_repo_size_cell(s.total_size, s.gguf_size_range))
+        .map(|&(_, s, missing)| {
+            if missing {
+                String::from("\u{2014}")
+            } else {
+                format_repo_size_cell(s.total_size, s.gguf_size_range)
+            }
+        })
         .collect();
     let sw = size_cells.iter().map(String::len).max().unwrap_or(4).max(4); // floor: "SIZE".len()
     // The DUP column exists only when some repo has duplicated copies.
     let dup_cells: Vec<String> = rows
         .iter()
-        .map(|(_, s)| {
+        .map(|(_, s, _)| {
             if s.duplicated_bytes == 0 {
                 // BORROW: explicit .to_owned() for &str → owned String
                 "-".to_owned()
@@ -4190,7 +4335,7 @@ fn run_du(age: bool, sort: DuSort, verify: bool, json: bool) -> Result<(), Fetch
     let mut any_quant_alternatives = false;
 
     // EXPLICIT: accumulates the footer's totals and flags while printing each row.
-    for ((&(rank, s), size_cell), (dup_cell, address)) in rows
+    for ((&(rank, s, missing), size_cell), (dup_cell, address)) in rows
         .iter()
         .zip(size_cells.iter())
         .zip(dup_cells.iter().zip(addresses.iter()))
@@ -4214,11 +4359,15 @@ fn run_du(age: bool, sort: DuSort, verify: bool, json: bool) -> Result<(), Fetch
             String::new()
         };
 
-        let relocated = relocation_marker(s.relocated_to.as_deref());
+        let relocated = relocation_marker(s.relocated_to.as_deref(), missing);
+        let files_cell = if missing {
+            String::from("\u{2014}")
+        } else {
+            s.file_count.to_string()
+        };
 
         println!(
-            "  {rank:>iw$}  {size_cell:>sw$}{dup_part}  {address:<repo_width$} {:>fw$}{age_part}{partial_marker}{relocated}",
-            s.file_count,
+            "  {rank:>iw$}  {size_cell:>sw$}{dup_part}  {address:<repo_width$} {files_cell:>fw$}{age_part}{partial_marker}{relocated}",
         );
     }
 
@@ -4262,6 +4411,7 @@ fn run_du(age: bool, sort: DuSort, verify: bool, json: bool) -> Result<(), Fetch
     if summaries.iter().any(|s| s.relocated_to.is_some()) {
         println!("  \u{2192} = relocated: the repo's directory is a link to where its bytes are");
     }
+    print_target_missing_footer(missing_count);
     if any_quant_alternatives {
         println!(
             "  Note: a size range means that repo's cached `.gguf` files are \
@@ -4279,7 +4429,7 @@ fn run_du(age: bool, sort: DuSort, verify: bool, json: bool) -> Result<(), Fetch
         print_duplicate_verification(v);
     }
 
-    Ok(())
+    strict_verdict(strict, missing_count)
 }
 
 /// Shows per-file disk usage for a specific cached repo, sorted by size descending.
@@ -4309,6 +4459,7 @@ fn run_du_repo(
     repo_id: &str,
     verify: bool,
     json: bool,
+    strict: bool,
 ) -> Result<(), FetchError> {
     let cache_dir = cache::hf_cache_dir()?;
     let address = repo_type.address(repo_id);
@@ -4317,6 +4468,7 @@ fn run_du_repo(
     let usage = cache::repo_usage_in(repo_type, repo_id)?;
     let disk_bytes = usage.total_size;
     let relocated = cache::repo_relocated_to(repo_type, repo_id)?;
+    let missing = cache::repo_relocated_target_missing(repo_type, repo_id)?;
     let verification = if verify && usage.duplicated_bytes > 0 {
         Some(verify_repo_duplicates(&[(
             repo_type,
@@ -4328,7 +4480,7 @@ fn run_du_repo(
     };
 
     if json {
-        return print_du_repo_json(
+        print_du_repo_json(
             repo_type,
             repo_id,
             &files,
@@ -4336,14 +4488,17 @@ fn run_du_repo(
             has_partial,
             &cache_dir,
             verification,
-        );
+        )?;
+        return strict_verdict(strict, usize::from(missing));
     }
 
     println!("Cache: {}\n", cache_dir.display());
 
     if files.is_empty() {
-        print_relocation(&address, relocated.as_deref());
-        if disk_bytes == 0 {
+        print_relocation(&address, relocated.as_deref(), missing);
+        if missing {
+            // EXPLICIT: the relocation line above already says why nothing is listed
+        } else if disk_bytes == 0 {
             println!("No cached files found for {address}.");
         } else {
             // Blobs with no snapshot entry pointing at them (an interrupted
@@ -4358,11 +4513,12 @@ fn run_du_repo(
         if has_partial {
             println!("\n  \u{25cf} partial downloads — run `hf-fm status {repo_id}` for details");
         }
-        return Ok(());
+        return strict_verdict(strict, usize::from(missing));
     }
 
+    // Files were found, so the link (if any) resolves: `missing` is false.
     println!("  {address}:\n");
-    print_relocation(&address, relocated.as_deref());
+    print_relocation(&address, relocated.as_deref(), missing);
     let fw = files
         .iter()
         .map(|f| f.filename.len())
@@ -4565,6 +4721,12 @@ struct DuRepoJson {
     /// directory (new in v0.12.5). Omitted for an ordinary repo.
     #[serde(skip_serializing_if = "Option::is_none")]
     relocated_to: Option<String>,
+    /// `true` when the cache entry is a link that does not resolve (its disk
+    /// unplugged or re-lettered, or the target gone), so `size` and
+    /// `file_count` read `0` whatever the repo holds (new in v0.13.1).
+    /// Omitted when `false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    target_missing: bool,
     /// Number of files listed across the repo's snapshots.
     file_count: usize,
     /// Whether the repo holds a partial download's temp file (`.chunked.part`,
@@ -4673,6 +4835,10 @@ struct DuRepoDetailJson {
     /// directory (new in v0.12.5). Omitted for an ordinary repo.
     #[serde(skip_serializing_if = "Option::is_none")]
     relocated_to: Option<String>,
+    /// `true` when the cache entry is a link that does not resolve, so every
+    /// figure here reads `0` (new in v0.13.1). Omitted when `false`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    target_missing: bool,
     /// Bytes of blobs that a snapshot file also holds as a separate copy
     /// (new in v0.12.5); part of `total_bytes`.
     duplicated_bytes: u64,
@@ -4712,8 +4878,11 @@ struct DuRepoDetailJson {
 }
 
 /// Prints the `du` all-repos summary as JSON (flat — no per-file leaves).
+///
+/// Each summary comes with whether its link does not resolve
+/// ([`target_missing`]).
 fn print_du_json(
-    summaries: &[&cache::CachedModelSummary],
+    summaries: &[(&cache::CachedModelSummary, bool)],
     store: u64,
     cache_dir: &std::path::Path,
     verification: Option<DuplicateVerification>,
@@ -4724,7 +4893,7 @@ fn print_du_json(
     let mut duplicated_bytes: u64 = 0;
     let mut repos: Vec<DuRepoJson> = Vec::with_capacity(summaries.len());
     // EXPLICIT: accumulates totals alongside entry construction.
-    for &s in summaries {
+    for &(s, target_missing) in summaries {
         total_files = total_files.saturating_add(s.file_count);
         duplicated_bytes = duplicated_bytes.saturating_add(s.duplicated_bytes);
         repos.push(DuRepoJson {
@@ -4736,6 +4905,7 @@ fn print_du_json(
             duplicated_bytes: s.duplicated_bytes,
             // BORROW: explicit .to_string() for Path → String
             relocated_to: s.relocated_to.as_ref().map(|t| t.display().to_string()),
+            target_missing,
             file_count: s.file_count,
             has_partial: s.has_partial,
             last_modified: system_time_to_unix(s.last_modified),
@@ -4750,7 +4920,9 @@ fn print_du_json(
         cache_dir: cache_dir.display().to_string(),
         repo_count: repos.len(),
         total_bytes: cache_bytes_on_disk(
-            summaries.iter().map(|s| (s.total_size, s.shared_size)),
+            summaries
+                .iter()
+                .map(|&(s, _)| (s.total_size, s.shared_size)),
             store,
         ),
         duplicated_bytes,
@@ -4797,6 +4969,7 @@ fn print_du_tree_json(
             duplicated_bytes: r.duplicated_bytes,
             // BORROW: explicit .to_string() for Path → String
             relocated_to: r.relocated_to.as_ref().map(|t| t.display().to_string()),
+            target_missing: r.target_missing,
             file_count: r.file_count,
             has_partial: r.has_partial,
             last_modified: system_time_to_unix(r.last_modified),
@@ -4881,6 +5054,7 @@ fn print_du_repo_json(
         // BORROW: explicit .to_string() for Path → String
         relocated_to: cache::repo_relocated_to(repo_type, repo_id)?
             .map(|t| t.display().to_string()),
+        target_missing: cache::repo_relocated_target_missing(repo_type, repo_id)?,
         orphan_blob_bytes: usage.orphan_blob_bytes,
         partial_bytes: usage.partial_bytes,
         bookkeeping_bytes: usage.bookkeeping_bytes,
@@ -4976,6 +5150,9 @@ struct CacheTreeRepo {
     /// Where the repo's bytes live when its cache entry is a link, from
     /// [`cache::CachedModelSummary::relocated_to`].
     relocated_to: Option<PathBuf>,
+    /// Whether that link does not resolve ([`target_missing`]), so the sizes
+    /// and the file count below read `0` whatever the repo holds.
+    target_missing: bool,
     /// Bytes the repo occupies on disk, from
     /// [`cache::CachedModelSummary::total_size`]: every physical file in
     /// the repo's directory, counted once, plus the shared-store payloads it
@@ -5014,9 +5191,11 @@ struct CacheTreeFile {
 fn build_cache_tree() -> Result<Vec<CacheTreeRepo>, FetchError> {
     // The same listing as `run_du`, with the same display-layer filter.
     let summaries = du_listing()?;
+    let cache_dir = cache::hf_cache_dir()?;
 
     let mut repos: Vec<CacheTreeRepo> = Vec::with_capacity(summaries.len());
     for s in summaries {
+        let missing = target_missing(&s, &cache_dir);
         // BORROW: explicit .as_str() instead of Deref coercion
         let usage = cache::cache_repo_usage_in(s.repo_type, s.repo_id.as_str())?;
         let files: Vec<CacheTreeFile> = usage
@@ -5032,6 +5211,7 @@ fn build_cache_tree() -> Result<Vec<CacheTreeRepo>, FetchError> {
             repo_type: s.repo_type,
             duplicated_bytes: s.duplicated_bytes,
             relocated_to: s.relocated_to,
+            target_missing: missing,
             total_size: s.total_size,
             shared_size: s.shared_size,
             file_count: s.file_count,
@@ -5211,16 +5391,26 @@ fn render_repo_node(repo: &CacheTreeRepo, is_last: bool, widths: &CacheTreeWidth
     let connector = if is_last { "└── " } else { "├── " };
     let indent = if is_last { "    " } else { "│   " };
 
-    let size_str = format_repo_size_cell(repo.total_size, repo.gguf_size_range);
-    let files_str = format_file_count(repo.file_count);
+    // A repo behind a link that does not resolve has no size or file count
+    // to show, as in the flat view: its zeros are an unreadable target.
+    let (size_str, files_str) = if repo.target_missing {
+        (String::from("\u{2014}"), String::from("\u{2014}"))
+    } else {
+        (
+            format_repo_size_cell(repo.total_size, repo.gguf_size_range),
+            format_file_count(repo.file_count),
+        )
+    };
     let partial_marker = if repo.has_partial { "  \u{25cf}" } else { "" };
-    let relocated = relocation_marker(repo.relocated_to.as_deref());
+    let relocated = relocation_marker(repo.relocated_to.as_deref(), repo.target_missing);
 
     // `widths.repo >= repo_id.len()` and `widths.size >= size_str.len()` by
     // construction, so the saturating_subs are defensive, not load-bearing.
+    // The size is measured in characters: the `—` of a missing target is one
+    // character but three bytes.
     let to_size_column = (widths.repo + 2).saturating_sub(repo.address.len());
     let leader = dot_leader(
-        to_size_column + widths.size.saturating_sub(size_str.len()),
+        to_size_column + widths.size.saturating_sub(size_str.chars().count()),
         to_size_column,
     );
 
@@ -5275,13 +5465,17 @@ fn render_file_leaves(files: &[CacheTreeFile], indent: &str, widths: &CacheTreeW
 /// Hierarchical cache view: every cached repo and its files in one box-drawing tree.
 ///
 /// Composes with `--age` (adds a last-modified column on repo branches).
-fn run_du_tree(age: bool, json: bool) -> Result<(), FetchError> {
+/// With `strict`, fails after its output when a repo is behind a link that
+/// does not resolve (since v0.13.1).
+fn run_du_tree(age: bool, json: bool, strict: bool) -> Result<(), FetchError> {
     let cache_dir = cache::hf_cache_dir()?;
     let repos = build_cache_tree()?;
     let store = cache::shared_store_size()?;
+    let missing_count = repos.iter().filter(|r| r.target_missing).count();
 
     if json {
-        return print_du_tree_json(&repos, store, &cache_dir);
+        print_du_tree_json(&repos, store, &cache_dir)?;
+        return strict_verdict(strict, missing_count);
     }
 
     println!("Cache: {}\n", cache_dir.display());
@@ -5343,6 +5537,7 @@ fn run_du_tree(age: bool, json: bool) -> Result<(), FetchError> {
     if repos.iter().any(|r| r.relocated_to.is_some()) {
         println!("  \u{2192} = relocated: the repo's directory is a link to where its bytes are");
     }
+    print_target_missing_footer(missing_count);
     if any_quant_alternatives {
         println!(
             "  Note: a size range means that repo's cached `.gguf` files are \
@@ -5356,7 +5551,7 @@ fn run_du_tree(age: bool, json: bool) -> Result<(), FetchError> {
     }
     print_move_leftover(&move_leftover, &cache_dir);
 
-    Ok(())
+    strict_verdict(strict, missing_count)
 }
 
 /// Removes partial downloads' temp files from the `HuggingFace` cache:
@@ -5625,6 +5820,9 @@ struct DeleteTarget {
     /// Where its bytes live, when its cache entry is a link to another
     /// directory.
     relocated_to: Option<PathBuf>,
+    /// Whether that link does not resolve, so `usage` reads zero whatever
+    /// the target holds (new in v0.13.1).
+    target_missing: bool,
     /// Whether deleting it removes the link and leaves its bytes: a relocated
     /// repo, without `--with-target`.
     link_only: bool,
@@ -5722,6 +5920,7 @@ fn resolve_delete_targets(
             repo_id,
             usage,
             relocated_to,
+            target_missing: cache::relocated_target_missing(&repo_dir),
             link_only,
         });
     }
@@ -5732,16 +5931,31 @@ fn resolve_delete_targets(
 /// stays in the shared blob store, and, for a relocated repo, what happens to
 /// the bytes behind its link.
 fn print_delete_preview(t: &DeleteTarget) {
-    println!(
-        "  {}  ({}, {} {}){}",
-        t.address(),
-        format_size(t.usage.total_size),
-        t.usage.file_count,
-        pluralize(t.usage.file_count, "file", "files"),
-        relocation_marker(t.relocated_to.as_deref()),
-    );
+    if t.target_missing {
+        // Its zeros are an unreadable target, not an empty repo: no figure.
+        println!(
+            "  {}{}",
+            t.address(),
+            relocation_marker(t.relocated_to.as_deref(), true),
+        );
+    } else {
+        println!(
+            "  {}  ({}, {} {}){}",
+            t.address(),
+            format_size(t.usage.total_size),
+            t.usage.file_count,
+            pluralize(t.usage.file_count, "file", "files"),
+            relocation_marker(t.relocated_to.as_deref(), false),
+        );
+    }
     if let Some(target) = &t.relocated_to {
-        if t.link_only {
+        if t.target_missing {
+            println!(
+                "  Only the link is removed: whatever is at {} cannot be reached now, \
+                 and is not touched.",
+                target.display()
+            );
+        } else if t.link_only {
             println!(
                 "  Only the link is removed: its {} stay at {}. `--with-target` deletes them too.",
                 format_size(t.usage.total_size),
@@ -6639,6 +6853,22 @@ fn print_move_leftover(leftover: &MoveLeftovers, cache_dir: &Path) {
     );
 }
 
+/// The error for a command that reads a repo's files when `repo_dir`, its
+/// cache entry, cannot be read: a link that does not resolve says so and
+/// names its target (since v0.13.1); anything else is not cached.
+fn unreadable_repo_error(repo_id: &str, repo_dir: &Path) -> FetchError {
+    match cache::relocated_target(repo_dir) {
+        Some(target) if cache::relocated_target_missing(repo_dir) => {
+            FetchError::InvalidArgument(format!(
+                "{repo_id} is a link that does not resolve (it points to {}; its disk \
+                 may be unplugged or have another drive letter)",
+                target.display()
+            ))
+        }
+        _ => FetchError::InvalidArgument(format!("{repo_id} is not cached")),
+    }
+}
+
 /// Prints the snapshot directory path for a cached model.
 ///
 /// Resolves the named ref (default: `main`) to a commit hash and constructs
@@ -6650,9 +6880,7 @@ fn run_cache_path(repo_id: &str, revision: Option<&str>) -> Result<(), FetchErro
     let repo_dir = hf_fetch_model::cache_layout::repo_dir(&cache_dir, repo_id);
 
     if !repo_dir.exists() {
-        return Err(FetchError::InvalidArgument(format!(
-            "{repo_id} is not cached"
-        )));
+        return Err(unreadable_repo_error(repo_id, &repo_dir));
     }
 
     let commit_hash = cache::read_ref(&repo_dir, revision).ok_or_else(|| {
@@ -6699,8 +6927,10 @@ fn format_verify_line(
             "  \u{2014} {filename:<fw$} {:>10}  no LFS hash",
             format_size(size)
         ),
+        // "not cached", not "MISSING", which read as "lost" (the 2026-12-05
+        // dogfooding note): the file is on the Hub and was never downloaded.
         cache::VerifyStatus::Missing => {
-            format!("  ! {filename:<fw$} {:>10}  MISSING", format_size(size))
+            format!("  ! {filename:<fw$} {:>10}  not cached", format_size(size))
         }
         // EXPLICIT: future VerifyStatus variants display as UNKNOWN
         _ => format!("  ? {filename:<fw$} {:>10}  UNKNOWN", format_size(size)),
@@ -6733,9 +6963,7 @@ fn run_cache_verify(
     let repo_dir = hf_fetch_model::cache_layout::repo_dir(&cache_dir, repo_id);
 
     if !repo_dir.exists() {
-        return Err(FetchError::InvalidArgument(format!(
-            "{repo_id} is not cached"
-        )));
+        return Err(unreadable_repo_error(repo_id, &repo_dir));
     }
 
     // Only an explicit --token is passed on; without one the library resolves
@@ -6854,7 +7082,7 @@ fn run_cache_verify(
     println!();
     println!(
         "{total} {}: {ok_count} SHA256 OK, {mismatch_count} mismatch, \
-         {skipped_count} skipped, {missing_count} missing",
+         {skipped_count} skipped, {missing_count} not cached",
         pluralize(total, "file", "files")
     );
 
@@ -12036,6 +12264,11 @@ fn run_status(
     // `cache::repo_status` uses internally so paths stay in lockstep.
     let cache_root = cache::hf_cache_dir()?;
     let repo_dir = hf_fetch_model::cache_layout::repo_dir(&cache_root, repo_id);
+    // A link that does not resolve would list every file as missing, as if
+    // the repo had never been downloaded: say what it is instead (v0.13.1).
+    if cache::relocated_target_missing(&repo_dir) {
+        return Err(unreadable_repo_error(repo_id, &repo_dir));
+    }
     let sidecar = cache::read_snapshot(&repo_dir)?;
     let effective_preset_name: Option<String> = match preset {
         Some(p) => Some(preset_name(p).to_owned()), // BORROW: explicit .to_owned()
@@ -13576,6 +13809,33 @@ mod tests {
         assert_eq!(
             plan.size_before, 6_000,
             "it still counts in the cache's size"
+        );
+    }
+
+    /// A file on the Hub that was never downloaded reads `not cached`, which
+    /// is what it is, rather than `MISSING`, which read as "lost".
+    #[test]
+    fn verify_says_not_cached_for_a_file_never_downloaded() {
+        let line = format_verify_line("tf_model.h5", 0, &cache::VerifyStatus::Missing, 12);
+        assert!(line.ends_with("  not cached"), "got {line:?}");
+        assert!(!line.contains("MISSING"), "got {line:?}");
+    }
+
+    /// `--strict` fails only when asked to and when a link does not resolve,
+    /// and its error counts them in the right number.
+    #[test]
+    fn strict_verdict_counts_the_links_that_do_not_resolve() {
+        assert!(strict_verdict(false, 2).is_ok(), "off, it never fails");
+        assert!(strict_verdict(true, 0).is_ok(), "nothing to report");
+        let one = strict_verdict(true, 1).unwrap_err().to_string();
+        assert!(
+            one.contains("1 repo behind a link that does not resolve (--strict)"),
+            "got {one:?}"
+        );
+        let two = strict_verdict(true, 2).unwrap_err().to_string();
+        assert!(
+            two.contains("2 repos behind links that do not resolve (--strict)"),
+            "got {two:?}"
         );
     }
 

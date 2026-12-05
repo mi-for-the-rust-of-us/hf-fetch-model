@@ -696,6 +696,24 @@ pub fn relocated_target(repo_dir: &Path) -> Option<PathBuf> {
     Some(strip_verbatim_prefix(target))
 }
 
+/// Whether `repo_dir` is a symlink or a Windows junction whose target cannot
+/// be reached (new in v0.13.1): the disk it names is unplugged or has another
+/// drive letter, or the target was deleted or renamed.
+///
+/// Such a repo reads as empty, since every walk through the link finds
+/// nothing; [`relocated_target`] still reports the target the link names.
+/// The test follows the link from where it sits (`Path::exists`), so a
+/// relative symlink is resolved against its own directory. Reading only the
+/// link itself would not do: on Windows a dangling junction still opens as a
+/// reparse point, which is why `PowerShell`'s `Test-Path` reports it as there.
+/// `false` for an ordinary directory, a path that does not exist, and a link
+/// that resolves.
+#[must_use]
+pub fn relocated_target_missing(repo_dir: &Path) -> bool {
+    std::fs::symlink_metadata(repo_dir).is_ok_and(|meta| meta.file_type().is_symlink())
+        && !repo_dir.exists()
+}
+
 /// Drops the `\\?\` that Windows' `canonicalize` puts before a drive path, so
 /// the path prints as a user typed it. A UNC path keeps its prefix.
 fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
@@ -856,6 +874,22 @@ pub fn repo_relocated_to(
     Ok(relocated_target(&crate::cache_layout::repo_dir_for(
         &cache_dir, repo_type, repo_id,
     )))
+}
+
+/// Like [`relocated_target_missing`], for a repo of any type, addressed by ID
+/// (new in v0.13.1).
+///
+/// # Errors
+///
+/// Returns [`FetchError::Io`] if the cache directory cannot be determined.
+pub fn repo_relocated_target_missing(
+    repo_type: RepoType,
+    repo_id: &str,
+) -> Result<bool, FetchError> {
+    let cache_dir = hf_cache_dir()?;
+    Ok(relocated_target_missing(
+        &crate::cache_layout::repo_dir_for(&cache_dir, repo_type, repo_id),
+    ))
 }
 
 /// Returns the snapshot file count and the physical bytes on disk for a
@@ -2097,7 +2131,9 @@ pub enum VerifyStatus {
     },
     /// File has no LFS metadata (small git-stored file); verification skipped.
     Skipped,
-    /// File is absent from the local snapshot directory.
+    /// File is absent from the local snapshot directory: listed on the Hub
+    /// but never downloaded, which is not a fault. `hf-fm cache verify`
+    /// prints it as `not cached` (since v0.13.1).
     Missing,
 }
 
@@ -3649,6 +3685,51 @@ mod tests {
             !target.to_string_lossy().starts_with(r"\\?\"),
             "printed as a user typed it, got {target:?}"
         );
+    }
+
+    /// A link counts as dangling only while its target cannot be reached: the
+    /// disk swap of the 2026-12-05 dogfooding note, where `D:` was missing.
+    #[test]
+    fn relocated_target_missing_follows_the_link_to_its_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("hub");
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir_all(&cache).unwrap();
+        let moved = elsewhere.join("models--org--moved");
+        std::fs::create_dir_all(crate::cache_layout::blobs_dir(&moved)).unwrap();
+        let link = cache.join("models--org--moved");
+
+        assert!(!relocated_target_missing(&cache), "an ordinary directory");
+        assert!(
+            !relocated_target_missing(&link),
+            "a path that does not exist"
+        );
+        if !try_dir_link(&moved, &link) {
+            eprintln!("skipped: this platform refuses directory links");
+            return;
+        }
+        assert!(!relocated_target_missing(&link), "a link that resolves");
+
+        let away = tmp.path().join("away");
+        std::fs::rename(&elsewhere, &away).unwrap();
+        assert!(
+            relocated_target_missing(&link),
+            "a link whose target is gone"
+        );
+        assert!(
+            relocated_target(&link).is_some(),
+            "and it still names the target"
+        );
+        let summaries = summarize_repos_in(&cache, &[RepoType::Model]).unwrap();
+        let summary = summaries.first().unwrap();
+        assert_eq!(
+            (summary.total_size, summary.file_count),
+            (0, 0),
+            "it reads as empty"
+        );
+
+        std::fs::rename(&away, &elsewhere).unwrap();
+        assert!(!relocated_target_missing(&link), "until the target is back");
     }
 
     #[test]

@@ -242,7 +242,9 @@
 //! moved to another disk behind a link now lives. Since v0.13.0
 //! [`cache::plan_move`] and [`cache::apply_move`] make that move (copy,
 //! verify by `SHA256`, link back, drop or keep the original), and
-//! [`cache::plan_move_back`] undoes it.
+//! [`cache::plan_move_back`] undoes it. Since v0.13.1
+//! [`cache::relocated_target_missing`] tells such a link whose target cannot
+//! be reached (its disk unplugged or re-lettered) from a repo that is empty.
 //!
 //! For long verifications (multi-GiB safetensors files), drive
 //! [`cache::verify_cache_with_progress`] with an [`Fn`] callback that receives

@@ -7,8 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`hf-fm du --strict` exits non-zero when a repo's cache entry is a link
+  that does not resolve**, after printing its usual output (text, `--tree` or
+  `--json`); with a repo argument, only that repo is checked. Without the
+  flag `du` reports such repos (below) and still exits 0.
+- **`cache::relocated_target_missing(repo_dir)` and
+  `cache::repo_relocated_target_missing(repo_type, repo_id)`** tell a link
+  whose target cannot be reached from an empty repo. They follow the link
+  (`Path::exists`), since on Windows a dangling junction still opens as a
+  reparse point. `CachedModelSummary` gains no field.
+- **Docs: moving the disk itself** ([CLI reference](docs/cli-reference.md#moving-the-disk-itself),
+  FAQ, cache tutorial). An outside copy (robocopy, Explorer, `cp` without `-a`,
+  `rsync` without `-H`) turns hard links back into copies, so rerun
+  `cache dedupe`. The links in the cache store a drive letter, so give the new
+  disk the old letter before reconnecting the old one, or every link resolves
+  to the old copy again.
+
+### Fixed
+
+- **`du` left out every repo behind a link that does not resolve**, so a disk
+  swap made repos vanish without a word: with `D:` unplugged, the maintainer's
+  cache listed 71 repos and 459.29 GiB instead of 73 and 618.86 GiB, and `du`
+  exited 0 (the [SSD-swap note](docs/roadmaps/cache-management-roadmap.md#v0131--du-names-the-links-that-do-not-resolve-the-2026-12-05-ssd-swap)).
+  Such a repo is now listed last, so no other index moves, with `—` for its
+  size and files and `TARGET MISSING` after its target. A footer line says
+  that its bytes are not counted and what to do. `--json` sets
+  `"target_missing": true` on it (in `du`, `du --tree` and `du <repo>`), and
+  `du --tree` and `du <repo>` say the same.
+- **The other commands no longer call such a repo uncached.** `cache path`,
+  `cache verify` and `status <repo>` fail with an error naming the link and
+  its target. `status` shows `TARGET MISSING` instead of `ok`. The
+  `cache delete` preview gives no `0 B` size and says that whatever is behind
+  the link is not touched. A root-level repo behind such a link is accepted
+  by its bare name again (`du gpt2` said it was not a valid repo ID).
+- **`Cargo.lock` takes `url` 2.5.9 ([RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592))
+  and `pin-project-lite` 0.2.19** (every earlier release was yanked), for
+  `cargo install --locked`.
+
 ### Changed
 
+- **`cache verify` says `not cached` instead of `MISSING`** for a file on the
+  Hub that was never downloaded, on each line and in the summary
+  (`… 15 skipped, 10 not cached`). "MISSING" read as "lost". The exit status
+  is unchanged, and `status` keeps its `MISSING` column.
 - **`Cargo.toml` drops `homepage`**, which repeated `repository`; Rust 1.100's
   cargo warns that `package.homepage is redundant with package.repository`.
   crates.io still links the repository.

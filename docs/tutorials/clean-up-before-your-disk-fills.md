@@ -435,6 +435,8 @@ hf-fm cache delete gpt2 --dry-run
 
 `--with-target` deletes the bytes behind the link as well, only from a directory named like the repo's cache folder, and it always asks: `--yes` does not answer it.
 
+The link stores a path with its drive letter, so it depends on the disk keeping that letter. Unplug `D:`, and since v0.13.1 `du` lists `gpt2` last, with `—` for its size, `→ D:\hf-cache\models--gpt2  TARGET MISSING`, and a footer line saying that its bytes are not counted; `du --strict` exits non-zero for a script. When you replace that disk itself, copying it to a new one outside hf-fm, give the new disk the old letter before you reconnect the old one, and run `cache dedupe` on it if a moved repo had been deduplicated, since an outside copy turns hard links back into copies. The [CLI reference](../cli-reference.md#moving-the-disk-itself) gives the whole checklist.
+
 **Leftover partials:** suppose you had *abandoned* that interrupted Llama download instead of resuming it. `cache clean-partial` sweeps the leftover `.chunked.part` files (and their resume sidecars) across the whole cache, with the same `--dry-run` / prompt / `--yes` controls. Run the dry run first:
 
 ```sh
@@ -498,13 +500,13 @@ Cache: C:\Users\Eric JACOPIN\.cache\huggingface\hub
 
   — .gitattributes                         3.1 KiB  no LFS hash
   ✓ Qwen2.5-0.5B-Instruct-IQ2_M.gguf    313.37 MiB  SHA256 OK
-  ! Qwen2.5-0.5B-Instruct-IQ3_M.gguf    326.87 MiB  MISSING
+  ! Qwen2.5-0.5B-Instruct-IQ3_M.gguf    326.87 MiB  not cached
   …
 
-27 files: 1 SHA256 OK, 0 mismatch, 3 skipped, 23 missing
+27 files: 1 SHA256 OK, 0 mismatch, 3 skipped, 23 not cached
 ```
 
-Read the legend, not the row count: `✓` is a re-hashed match, `✗ SHA256 MISMATCH` is real corruption (delete the repo and re-download; `verify` also exits non-zero), `—` marks small non-LFS files that have no upstream hash to check, and `!` `MISSING` simply means never downloaded — entirely normal in a quant repo like this one, where you fetched one variant out of 27 files. The one number that should always be 0 is `mismatch`.
+Read the legend, not the row count: `✓` is a re-hashed match, `✗ SHA256 MISMATCH` is real corruption (delete the repo and re-download; `verify` also exits non-zero), `—` marks small non-LFS files that have no upstream hash to check, and `!` `not cached` means never downloaded (it read `MISSING` until v0.13.1), which is entirely normal in a quant repo like this one, where you fetched one variant out of 27 files. The one number that should always be 0 is `mismatch`.
 
 ## Scripting: `cache path`
 
@@ -534,6 +536,7 @@ cd (hf-fm cache path google/gemma-2-2b-it)         # PowerShell
 | Is this repo healthy? | `status <repo>`, `cache verify <repo\|N>` |
 | Remove repos | `cache delete <repo\|N>...` (`--dry-run`; a repo behind a link loses the link, `--with-target` the bytes) |
 | Move a repo to another disk, and back | `cache move <repo\|N> <DIR>` (`--dry-run` first; `--back`, `--keep-original`) |
+| A disk behind moved repos unplugged or replaced? | `du` (`TARGET MISSING`), `du --strict`, then `cache verify <repo>` and `cache dedupe` on the new disk |
 | Remove interrupted-download leftovers | `cache clean-partial` |
 | Reclaim space in bulk | `cache gc --older-than D` / `--max-size S` (+ `--except`, always `--dry-run` first) |
 | Hand the path to another tool | `cache path <repo>` |

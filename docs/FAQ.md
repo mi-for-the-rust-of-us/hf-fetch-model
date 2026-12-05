@@ -1,6 +1,6 @@
 # Frequently Asked Questions
 
-<!-- Last updated: 2026-11-07, hf-fm v0.13.0 (moving a repo to another disk with `cache move`, in the cache section; before that, v0.12.6: reclaiming the duplicated copies with `cache dedupe`; before that, v0.12.5: duplicated copies and repos moved behind a link; before that, v0.12.3: growing read-ahead: GGUF costs, which models cannot be inspected remotely; reading tensor metadata from Rust; .pth on the range substrate; raising the range budgets) -->
+<!-- Last updated: 2026-12-05, hf-fm v0.13.1 (replacing the disk moved repos live on, and `du`'s `TARGET MISSING`, in the cache section; before that, v0.13.0: moving a repo to another disk with `cache move`; before that, v0.12.6: reclaiming the duplicated copies with `cache dedupe`; before that, v0.12.5: duplicated copies and repos moved behind a link; before that, v0.12.3: growing read-ahead: GGUF costs, which models cannot be inspected remotely; reading tensor metadata from Rust; .pth on the range substrate; raising the range budgets) -->
 
 <!--
 STYLE CONVENTIONS for editing this FAQ — keep growth consistent.
@@ -68,7 +68,9 @@ A living list of the questions we and our early users have actually run into. If
   - [What is a `.chunked.part` file, and is it safe to delete?](#what-is-a-chunkedpart-file-and-is-it-safe-to-delete)
   - [`du` shows a `DUP` column: is a second copy of every file normal?](#du-shows-a-dup-column-is-a-second-copy-of-every-file-normal)
   - [How do I get the duplicated copies' space back without deleting models?](#how-do-i-get-the-duplicated-copies-space-back-without-deleting-models)
+  - [How do I move a model to another disk without starting a second cache?](#how-do-i-move-a-model-to-another-disk-without-starting-a-second-cache)
   - [I moved a repo to another disk behind a link — what do `du`, `cache delete` and `cache gc` do with it?](#i-moved-a-repo-to-another-disk-behind-a-link--what-do-du-cache-delete-and-cache-gc-do-with-it)
+  - [I replaced the disk my moved repos live on — what do I need to watch?](#i-replaced-the-disk-my-moved-repos-live-on--what-do-i-need-to-watch)
 - [Downloading large files on slow connections](#downloading-large-files-on-slow-connections)
   - [Why does my download keep timing out, and how do I extend the budget?](#why-does-my-download-keep-timing-out-and-how-do-i-extend-the-budget)
   - [My download was interrupted — do I have to start over?](#my-download-was-interrupted--do-i-have-to-start-over)
@@ -433,6 +435,12 @@ A move can be interrupted safely: nothing in the cache changes until the copy is
 `du` follows the link: the repo counts as cache usage wherever its bytes are, its row ends with `→ D:\hf-cache\models--gpt2`, and when the cache spans more than one volume the footer adds `By volume: C: 762.71 GiB · D: 525.44 MiB`, which answers the question the move was for (what the cache takes from `C:`). Python's `huggingface_hub` reads the link too. `cache delete` removes the link and leaves the bytes where they are, says so, and reports that it freed nothing here; `--with-target` deletes the bytes as well, only from a directory named like the repo's cache folder, and always asks, `--yes` or not. It is not atomic (it deletes the bytes, then the link, so a failure in between leaves the link pointing at a partly emptied directory; run it again, or remove the link without the flag and the leftovers by hand), and it follows a chain of links only to its end, removing just the outermost link, so point the link straight at the directory. `cache gc` skips relocated repos with a note, since evicting one frees nothing on the cache's own disk.
 
 `cache move` (above) makes such a repo in one command. To move one by hand instead: copy `models--org--name` to the other disk, check the copy, move the original out of the cache, and make a junction at the old path (`mklink /J` on Windows needs no administrator rights; `ln -s` elsewhere).
+
+### I replaced the disk my moved repos live on — what do I need to watch?
+
+Two things do not follow the bytes when you copy that disk to a new one with robocopy, Explorer, `cp` or `rsync`. First, an outside copy turns each hard link into two files (unless the tool preserves them, as `cp -a` and `rsync -H` do), so a repo `cache dedupe` had deduplicated is inflated again: run `hf-fm cache dedupe` on the new disk. Second, the links in the cache store a path with its drive letter, so give the new disk the old one's letter (or mount point) **before** you reconnect the old disk; otherwise the old disk takes the letter back, the links resolve to the old copy again, and every check passes on the wrong bytes. Then `hf-fm du` should list no `TARGET MISSING`, and `hf-fm cache verify <repo>` hashes each moved repo's files against the Hub.
+
+While the disk is missing, `du` lists each repo behind it last, as `TARGET MISSING` (since v0.13.1; until then such repos were left out without a word), and `du --strict` exits non-zero for scripts. If the old letter cannot be kept, `hf-fm cache delete <repo>` removes only the dangling link, and a new one can be made by hand; `cache move --relink` is planned for v0.14.0. The [CLI reference](cli-reference.md#moving-the-disk-itself) has the details.
 
 ---
 
