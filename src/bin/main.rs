@@ -3856,7 +3856,9 @@ enum DuSort {
 /// link does not resolve walks to zero bytes and zero files, and dropping it
 /// made a disk swap look like two repos deleted (the 2026-12-05 dogfooding
 /// note); `du` marks it with [`target_missing`]. Its zero bytes sort it after
-/// every repo with bytes, so no other repo's index moves.
+/// every repo with bytes, so the readable repos keep the indices they had
+/// while it was left out. (Compared with the disk present, those below its
+/// real size move up one, since that size cannot be read.)
 ///
 /// # Errors
 ///
@@ -7408,7 +7410,19 @@ fn render_gc_plan_preview(plan: &GcPlan, notes: &GcCacheNotes) {
     if !plan.skipped_relocated.is_empty() {
         println!("Skipped (relocated behind a link; evicting them frees nothing here):");
         for entry in &plan.skipped_relocated {
-            println!("  {}  {}", entry.repo_id, format_size(entry.size));
+            // A link that does not resolve reads as 0 B, which is not its
+            // size: say so instead (since v0.13.1). `cache gc` covers models.
+            let missing = cache::repo_relocated_target_missing(
+                cache::RepoType::Model,
+                // BORROW: explicit .as_str() instead of Deref coercion
+                entry.repo_id.as_str(),
+            )
+            .unwrap_or(false);
+            if missing {
+                println!("  {}  TARGET MISSING", entry.repo_id);
+            } else {
+                println!("  {}  {}", entry.repo_id, format_size(entry.size));
+            }
         }
         println!();
     }

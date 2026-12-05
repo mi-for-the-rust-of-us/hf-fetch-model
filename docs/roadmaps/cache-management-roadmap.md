@@ -1004,7 +1004,7 @@ hf-fm du [--strict]
 **Decisions** (confirmed by the maintainer on 2026-12-05).
 
 1. *Detection follows the link.* A cache entry is dangling when `symlink_metadata` says it is a link and `Path::exists` on the entry, which follows the link from where it sits, is false. A check on `symlink_metadata` alone would repeat the mistake the note found in PowerShell's `Test-Path`, which reports True for a dangling junction.
-2. *Dangling rows sort last.* `du_listing`'s sort is by size and stable, so a 0-byte row lands after every repo with bytes, and no existing index moves. The rows count in `total (N repos)`, so the footer's count matches the indices.
+2. *Dangling rows sort last.* `du_listing`'s sort is by size and stable, so a 0-byte row lands after every repo with bytes, and the readable repos keep the indices 0.13.0 gave them (the plan said "no existing index moves"; compared with the disk present, the repos below the missing one's real size move up one, since that size cannot be read). The rows count in `total (N repos)`, so the footer's count matches the indices.
 3. *The exit code changes only under `--strict`.* By default `du` still exits 0 and reports; `du --strict` exits non-zero after its normal output when a link does not resolve. `status --strict` is a v0.14.0 candidate.
 4. *`status` keeps its `MISSING`.* There it is the "still to download" column of a Hub listing, with the JSON state `"missing"`. Only `cache verify`, where the note read it as "lost", says `not cached`.
 

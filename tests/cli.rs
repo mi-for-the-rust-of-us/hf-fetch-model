@@ -6026,6 +6026,15 @@ fn commands_name_a_dangling_link_instead_of_calling_the_repo_uncached() {
         return;
     };
     std::fs::remove_dir_all(&target).expect("the bytes behind the link go away");
+    // An ordinary repo too, so that `cache gc` has something to evict and
+    // prints its full preview, skipped repos included.
+    stage_blob_and_copy(
+        dir.path(),
+        "models--test-org--kept",
+        "e2",
+        "model.bin",
+        4096,
+    );
 
     for args in [
         &["cache", "path", "test-org/moved"][..],
@@ -6048,6 +6057,21 @@ fn commands_name_a_dangling_link_instead_of_calling_the_repo_uncached() {
             .lines()
             .any(|l| l.contains("test-org/moved") && l.ends_with("  TARGET MISSING")),
         "status no longer calls it ok, got:\n{stdout}"
+    );
+
+    let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args([
+        "cache",
+        "gc",
+        "--max-size",
+        "1B",
+        "--dry-run",
+    ]));
+    assert!(success, "the gc preview should succeed: {stderr}");
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l == "  test-org/moved  TARGET MISSING"),
+        "gc skips it as relocated, without a 0 B size, got:\n{stdout}"
     );
 
     let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args([

@@ -31,17 +31,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   swap made repos vanish without a word: with `D:` unplugged, the maintainer's
   cache listed 71 repos and 459.29 GiB instead of 73 and 618.86 GiB, and `du`
   exited 0 (the [SSD-swap note](docs/roadmaps/cache-management-roadmap.md#v0131--du-names-the-links-that-do-not-resolve-the-2026-12-05-ssd-swap)).
-  Such a repo is now listed last, so no other index moves, with `—` for its
-  size and files and `TARGET MISSING` after its target. A footer line says
+  Such a repo is now listed last (its size cannot be read), so the other
+  repos keep the indices 0.13.0 gave them, with `—` for its size and files
+  and `TARGET MISSING` after its target. A footer line says
   that its bytes are not counted and what to do. `--json` sets
   `"target_missing": true` on it (in `du`, `du --tree` and `du <repo>`), and
   `du --tree` and `du <repo>` say the same.
 - **The other commands no longer call such a repo uncached.** `cache path`,
   `cache verify` and `status <repo>` fail with an error naming the link and
-  its target. `status` shows `TARGET MISSING` instead of `ok`. The
+  its target. `status` shows `TARGET MISSING` instead of `ok`, and so does
+  the list of relocated repos `cache gc` skips, instead of `0 B`. The
   `cache delete` preview gives no `0 B` size and says that whatever is behind
   the link is not touched. A root-level repo behind such a link is accepted
-  by its bare name again (`du gpt2` said it was not a valid repo ID).
+  by its bare name (`du gpt2` said it was not a valid repo ID).
 - **`Cargo.lock` takes `url` 2.5.9 ([RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592))
   and `pin-project-lite` 0.2.19** (every earlier release was yanked), for
   `cargo install --locked`.
