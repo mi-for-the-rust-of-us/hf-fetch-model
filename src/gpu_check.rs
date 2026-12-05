@@ -80,6 +80,7 @@ pub fn query_gpu(index: u32) -> GpuCheckResult {
 /// | `DeviceIndexOutOfRange { index, count }` | `"index {N} out of range (have {M} device(s))"` (with singular/plural agreement) |
 /// | `NoGpuSource` | `"no NVIDIA device detected (NVML / DXGI / nvidia-smi not usable)"` on Windows, `"no NVIDIA device detected (NVML / nvidia-smi not usable)"` on Linux and elsewhere, `"no GPU detected (Metal / NVML / nvidia-smi not usable)"` on macOS |
 /// | `Nvml(s)` / `Dxgi(s)` / `NvidiaSmi(s)` | `"{backend} backend reported: {s}"` |
+/// | `Rocm(s)` | `"ROCm SMI backend reported: {s}"` (hf-fm does not enable `hypomnesis`'s `rocm` feature) |
 /// | `Ram(_)` / `Io(_)` / `Pdh(_)` / `ProcessListDenied { .. }` | `"unexpected error: {err}"` (should not occur for `device_info`) |
 /// | future variants (`HypomnesisError` is `#[non_exhaustive]`) | `"hypomnesis error: {err}"` (generic fallthrough) |
 fn friendly_error(err: &hypomnesis::HypomnesisError) -> String {
@@ -93,6 +94,10 @@ fn friendly_error(err: &hypomnesis::HypomnesisError) -> String {
         E::Nvml(s) => format!("NVML backend reported: {s}"),
         E::Dxgi(s) => format!("DXGI backend reported: {s}"),
         E::NvidiaSmi(s) => format!("nvidia-smi backend reported: {s}"),
+        // EXPLICIT: Rocm, added in hypomnesis 0.2.16, needs its `rocm` feature,
+        // which hf-fm does not enable; a consumer that unifies it in reaches
+        // this arm, so it reads like the other backends rather than "unexpected".
+        E::Rocm(s) => format!("ROCm SMI backend reported: {s}"),
         // EXPLICIT: Ram / Io / Pdh / ProcessListDenied should not surface for
         // device_info (Pdh is a per-process backend used only by gpu_processes,
         // added in hypomnesis 0.2.2; ProcessListDenied, added in 0.2.14, is
