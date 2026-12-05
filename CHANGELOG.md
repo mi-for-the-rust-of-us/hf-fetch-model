@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`hypomnesis` requirement raised from 0.2.15 to 0.2.16.** 0.2.16 adds a
+  `HypomnesisError::Rocm` variant, and `--check-gpu` now names it ("ROCm SMI
+  backend reported: …") instead of falling through to the generic
+  "hypomnesis error" text. hf-fm still leaves `hypomnesis`'s `rocm` feature
+  off, so no ROCm backend is compiled in. `Cargo.lock` also takes clap 4.6.10,
+  globset 0.4.22, rustls 0.23.47 and sha2 0.11.3.
+
 ## [0.13.1] — `du` names the links that do not resolve
 
 ### Added
