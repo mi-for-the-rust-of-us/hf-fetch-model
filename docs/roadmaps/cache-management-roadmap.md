@@ -404,7 +404,7 @@ The eight feature-table items above land in three phases. Each phase is independ
 
 **Dogfooding polish (secondary thread).** Alongside the `--check-gpu` budgeting work, v0.10.4 picks up two small `inspect`-output fixes surfaced by the mdlm-owt dogfooding session (2026-05-29, full report in [`docs/dogfooding-feedbacks/hf-fm-dogfooding-mdlm-owt-session.md`](../dogfooding-feedbacks/hf-fm-dogfooding-mdlm-owt-session.md)): a discoverability hint on the bare `inspect <repo>` rollup, and an honest repo-level `Source:` label to replace the hardcoded `mixed`. Both are render-path-only, ship independently of the GPU work, and can land first as low-risk warm-up commits if the KV / Mamba branches need more time. The third finding from that session — a `cat`-style stdout view for small text files — is **not** added here: it is already the v0.11.5 `peek` feature (below), which this session independently corroborates.
 
-**Out of scope for v0.10.4 (still deferred):** Multi-GPU `--check-gpu all` and the multi-context "fit profile" sweep — both lifted into v0.14.0 below, where they ship together as the *"matrix verdicts"* family; AMD ROCm support (waits on hypomnesis's `rocm-smi` backend, planned in hypomnesis 0.3); Apple Metal (likewise, future hypomnesis backend); `--print-arch` flag surfacing the full `config.json` architectural-parameters block (one for users who want to do the KV / Mamba math by hand or sanity-check hf-fm's numbers — natural v0.10.5 follow-on once the cache-first config read lands); `diff-config <REPO_A> <REPO_B>` for architectural comparison between scaled-sibling pairs (originally "v0.11 scope," never revisited — now tracked in v0.12.0's backlog-cleaning phase). All are reasonable later-release extensions.
+**Out of scope for v0.10.4 (still deferred):** Multi-GPU `--check-gpu all` and the multi-context "fit profile" sweep — both lifted into v0.15.0 below, where they ship together as the *"matrix verdicts"* family; AMD ROCm support (waits on hypomnesis's `rocm-smi` backend, planned in hypomnesis 0.3); Apple Metal (likewise, future hypomnesis backend); `--print-arch` flag surfacing the full `config.json` architectural-parameters block (one for users who want to do the KV / Mamba math by hand or sanity-check hf-fm's numbers — natural v0.10.5 follow-on once the cache-first config read lands); `diff-config <REPO_A> <REPO_B>` for architectural comparison between scaled-sibling pairs (originally "v0.11 scope," never revisited — now tracked in v0.12.0's backlog-cleaning phase). All are reasonable later-release extensions.
 
 **Addendum (found during v0.11.4 testing, 2026-08-18):** this section (and the `[0.10.4]` CHANGELOG entry) named "Jamba" as a hybrid-Mamba family the four `config.json` signals above were meant to cover — but Jamba's real config was apparently never checked against them. Its actual convention, `attn_layer_offset` + `attn_layer_period` (attention at layer `offset`, then every `period`-th layer after), matches none of the four, so every real Jamba checkpoint silently fell through to the standard formula and had its KV cache overcounted 8× (all layers instead of the true attention-only count) with no warning — since v0.10.4, invisible until tested against a real Jamba checkpoint. Fixed as a fifth `classify_hybrid_layers` signal; see `[Unreleased] → Fixed` in `CHANGELOG.md` for the full diagnosis and live-verification numbers.
 
@@ -634,7 +634,7 @@ $ hf-fm peek bluelightai/clt-qwen3-1.7b-base-20k features/index.json.gz --gunzip
 
 ### v0.12.0 — Backlog cleaning ✓
 
-**Theme.** v0.11.5 closes the v0.11.x line. A dedicated sweep of this roadmap, `CHANGELOG.md`, and the dogfooding reports at that close-out point turned up five items that were scoped, half-shipped, or explicitly deferred across the v0.10.x/v0.11.x lines and never came back for closure — plus one stale doc reference from the same sweep. None needs new hardware, so this phase takes the slot the multi-GPU matrix work would otherwise have claimed next; that work is pushed to v0.14.0 (below) to wait for a second GPU, so backlog cleaning fills the gap instead of leaving it idle.
+**Theme.** v0.11.5 closes the v0.11.x line. A dedicated sweep of this roadmap, `CHANGELOG.md`, and the dogfooding reports at that close-out point turned up five items that were scoped, half-shipped, or explicitly deferred across the v0.10.x/v0.11.x lines and never came back for closure — plus one stale doc reference from the same sweep. None needs new hardware, so this phase takes the slot the multi-GPU matrix work would otherwise have claimed next; that work is pushed to v0.15.0 (below) to wait for a second GPU, so backlog cleaning fills the gap instead of leaving it idle.
 
 | Item | Scope | Origin |
 |---|---|---|
@@ -653,7 +653,7 @@ No implementation order imposed — the six items are independent (different sub
 
 ### v0.12.1 — Quant-aware fit planning (VRAM-budget dogfooding) ✓
 
-**Theme.** Surfaced by the [Laguna VRAM-fit dogfooding session](../dogfooding-feedbacks/hf-fm-dogfooding-vram-fit-laguna-session.md) (2026-08-24, against v0.11.5): a pure consumer question — "which quant of `poolside/Laguna-XS-2.1` fits a 16 GiB card?" — took five separate `list-files` calls and hand assembly to answer, because every input `hf-fm` needed was already inside the tool and no command emitted the joined view. Unlike v0.12.0's backlog items, none of these five gaps were previously scoped anywhere in this roadmap — they're new-in-v0.12.1, not deferred-and-reclaimed. Four of the five compose into one feature seen from different angles (aggregate quant siblings, size them, compute what each would take to run); the fifth (header caching) is independent perf work. Like v0.12.0, nothing here needs a second GPU, so it can land immediately after v0.12.0 without waiting on the v0.14.0 hardware prerequisite.
+**Theme.** Surfaced by the [Laguna VRAM-fit dogfooding session](../dogfooding-feedbacks/hf-fm-dogfooding-vram-fit-laguna-session.md) (2026-08-24, against v0.11.5): a pure consumer question — "which quant of `poolside/Laguna-XS-2.1` fits a 16 GiB card?" — took five separate `list-files` calls and hand assembly to answer, because every input `hf-fm` needed was already inside the tool and no command emitted the joined view. Unlike v0.12.0's backlog items, none of these five gaps were previously scoped anywhere in this roadmap — they're new-in-v0.12.1, not deferred-and-reclaimed. Four of the five compose into one feature seen from different angles (aggregate quant siblings, size them, compute what each would take to run); the fifth (header caching) is independent perf work. Like v0.12.0, nothing here needs a second GPU, so it can land immediately after v0.12.0 without waiting on the v0.15.0 hardware prerequisite.
 
 | Item | Scope | Origin |
 |---|---|---|
@@ -665,7 +665,7 @@ No implementation order imposed — the six items are independent (different sub
 
 **Implementation order.** Row 1 (`--group-by`) before row 2 (`quants` + `--fits`) is a hard dependency — the offload-plan arithmetic reads the rollup directly — and mirrors the report's own sequencing note: *"Gap 3 is the one to build first, because it is the only one that is purely local to a single header parse, and both of the others become straightforward once a byte rollup exists."* Rows 3 and 4 share one detection heuristic (self-contained multi-file quant repo vs. `index.json` shard set) and are natural to land together, in either order, independent of rows 1–2. Row 5 is independent perf work and can land at any point in the sequence.
 
-**Relationship to [v0.14.0](multi-gpu-roadmap.md).** `--fits`'s offload plan and `--check-gpu`'s device verdict are complementary, not overlapping: `--check-gpu` answers "does this one already-chosen file fit on this one GPU, at this context length"; `--fits` answers "which of N candidate quant files fits at all, and what CPU-offload split do the tight ones need" *before* a file is chosen. Composing them — `--fits` narrowing the candidates, `--check-gpu` confirming the winner against live free VRAM rather than the nominal budget passed to `--fits` — is a natural follow-up but out of scope here, since `--fits` takes a user-supplied byte budget, not a live device query.
+**Relationship to [v0.15.0](multi-gpu-roadmap.md).** `--fits`'s offload plan and `--check-gpu`'s device verdict are complementary, not overlapping: `--check-gpu` answers "does this one already-chosen file fit on this one GPU, at this context length"; `--fits` answers "which of N candidate quant files fits at all, and what CPU-offload split do the tight ones need" *before* a file is chosen. Composing them — `--fits` narrowing the candidates, `--check-gpu` confirming the winner against live free VRAM rather than the nominal budget passed to `--fits` — is a natural follow-up but out of scope here, since `--fits` takes a user-supplied byte budget, not a live device query.
 
 ---
 
@@ -703,7 +703,7 @@ No implementation order imposed — the six items are independent (different sub
 
 ### v0.12.3 — Inspect API ergonomics (the candle-mi NPZ asks) ✓
 
-**Theme.** hf-fm's one library consumer, candle-mi, replaced a 288 MiB download with `inspect::inspect_npz` and measured 3512× fewer bytes. Its [adoption report](../dogfooding-feedbacks/candle-mi-npz-range-inspect.md) (2026-09-21, validated 2026-09-25 against v0.12.1) found the capability complete and the way to it broken, and ranked four asks. v0.12.2 was planned as the last v0.12.x release and deferred all four until work turned to candle-mi. It now has, and this patch takes them up rather than holding them for v0.14.0, whose multi-GPU work they do not touch. Finding 3 is already closed: v0.12.2's `auth::resolve_token` gave the inspect path the same implicit token as the download path, which is the parity it asked for, so three asks remain. All three are additive or doc-only, which Cargo's `0.y.z` convention allows in a patch, so candle-mi's `hf-fetch-model = "0.12.1"` requirement picks up 0.12.3 with `cargo update` alone. Unlike v0.12.2, the scope is fixed here before any code, and the decisions below are settled before row 2 starts.
+**Theme.** hf-fm's one library consumer, candle-mi, replaced a 288 MiB download with `inspect::inspect_npz` and measured 3512× fewer bytes. Its [adoption report](../dogfooding-feedbacks/candle-mi-npz-range-inspect.md) (2026-09-21, validated 2026-09-25 against v0.12.1) found the capability complete and the way to it broken, and ranked four asks. v0.12.2 was planned as the last v0.12.x release and deferred all four until work turned to candle-mi. It now has, and this patch takes them up rather than holding them for v0.15.0, whose multi-GPU work they do not touch. Finding 3 is already closed: v0.12.2's `auth::resolve_token` gave the inspect path the same implicit token as the download path, which is the parity it asked for, so three asks remain. All three are additive or doc-only, which Cargo's `0.y.z` convention allows in a patch, so candle-mi's `hf-fetch-model = "0.12.1"` requirement picks up 0.12.3 with `cargo update` alone. Unlike v0.12.2, the scope is fixed here before any code, and the decisions below are settled before row 2 starts.
 
 | Item | Scope | Origin |
 |---|---|---|
@@ -760,7 +760,7 @@ How far each `rustls` advisory reaches hf-fm, from the features its graph enable
 
 **candle-mi follows.** candle-mi raises its requirement from `"0.12.3"` to `"0.12.4"`, so the floor reaches candle-mi's own dependents and not just its lockfile. candle-mi's `deny.toml` keeps its three `zip` ignores (commit `823c65e`): there `zip` 8.6 is a required dependency of `candle-core` 0.11, which hf-fm cannot influence, and the ignores go when candle moves to `zip` 9 (huggingface/candle#4037, #4041).
 
-**Out of scope:** switching `reqwest` to `native-tls` or another TLS backend (it would bring in OpenSSL on Linux to avoid one patch release); a `rustls` `[patch]` or fork; and anything in the [v0.14.0 multi-GPU plan](multi-gpu-roadmap.md).
+**Out of scope:** switching `reqwest` to `native-tls` or another TLS backend (it would bring in OpenSSL on Linux to avoid one patch release); a `rustls` `[patch]` or fork; and anything in the [v0.15.0 multi-GPU plan](multi-gpu-roadmap.md).
 
 **Status: shipped** as v0.12.4 on 2026-10-31 (tag `v0.12.4`, published through Trusted Publishing; the crates.io manifest carries `rustls ^0.23.46`, `rustls-webpki ^0.103.16` and `hypomnesis ^0.2.15`). Before the tag, the full local gauntlet passed on the release state (fmt, clippy on both feature sets and on 1.91, tests in both forms and on 1.91, `cargo audit`, `cargo deny`, `cargo doc -D warnings`, `cargo publish --dry-run`), CI was green on the release commit and on its follow-up, and a cold-cache download of two repos and a remote range `inspect` ran through the new TLS stack. Two things turned up on the way and are in the release: the dependency check found RUSTSEC-2026-0382 (above), and the lockfile that took `serde_json` 1.0.154 made the examples' debug info exceed MSVC's PDB limit locally (`LNK1140`), fixed by `[profile.dev] debug = "line-tables-only"`. candle-mi follows with its requirement at `0.12.4`: its own lockfile had `rustls` 0.23.46 but `rustls-webpki` 0.103.15, which -0382 affects, so the first floor alone would not have protected it. Not run here: the Linux lane beyond CI (the change has no `cfg`-gated code).
 
@@ -826,7 +826,7 @@ How far each `rustls` advisory reaches hf-fm, from the features its graph enable
 
 **Deferred to [v0.12.6](#v0126--cache-dedupe-reclaim-the-duplicated-windows-copies-21).** `cache dedupe`, Windows hard-link recognition and prevention, which that section designs: hard links, not dropping blobs; `winapi-util` proposed over `same-file`; byte comparison, with the hash opt-in. #21's open question, whether `huggingface_hub` tolerates a hard-linked pointer, was measured on 2026-10-31 and answered yes. Until then, a hand-made hard link would be reported as a duplicate by the new column on Windows, just as `du`'s totals count it twice.
 
-**Out of scope:** `cache move` (v0.13.0, below: it creates junctions, which `std` cannot do, and moves bytes, which this patch release does not); `cache dedupe` and hard-link creation or recognition; dropping a blob once its snapshot copy is verified (measured tolerated by both tools, and decided against in v0.12.6: it is irreversible and costs a re-download when another revision shares the blob); dataset and Space *downloads* (`--repo-type`), a separate gap of the [dataset-archive report](../dogfooding-feedbacks/hf-fm-dogfooding-dataset-archive-migration.md); and anything in the [v0.14.0 multi-GPU plan](multi-gpu-roadmap.md).
+**Out of scope:** `cache move` (v0.13.0, below: it creates junctions, which `std` cannot do, and moves bytes, which this patch release does not); `cache dedupe` and hard-link creation or recognition; dropping a blob once its snapshot copy is verified (measured tolerated by both tools, and decided against in v0.12.6: it is irreversible and costs a re-download when another revision shares the blob); dataset and Space *downloads* (`--repo-type`), a separate gap of the [dataset-archive report](../dogfooding-feedbacks/hf-fm-dogfooding-dataset-archive-migration.md); and anything in the [v0.15.0 multi-GPU plan](multi-gpu-roadmap.md).
 
 ### v0.12.6 — `cache dedupe`: reclaim the duplicated Windows copies ([#21](https://github.com/mi-for-the-rust-of-us/hf-fetch-model/issues/21)) ✓
 
@@ -894,7 +894,7 @@ How far each `rustls` advisory reaches hf-fm, from the features its graph enable
 - *After review (2026-11-01).* Two reviews of the branch, one of the code and one of the docs, found no path that loses or mislinks a file, and the following, all fixed before release. Decision 5's reasoning about the lock was too strong: `hf-hub` 1.0 holds its download lock across rewriting a pointer only for a fresh non-Xet download, and rewrites it with no lock on the Xet path, when the blob is already there, and in its snapshot cache mode; what keeps such a race harmless is that `std::fs::copy(blob, its hard link)` fails on Windows (a test guards it), so the lock check only keeps the run out of the way of downloads it can see, and is now made before each file rather than once per repo. On Windows the usual "in use" (a pointer opened without delete-sharing, as Python opens files, or a read-only one) makes the rename fail with "access denied", which was reported as an opaque error and is now "in use or read-only". The prevention step had run inside the download timeouts and on cache hits; it now runs after the download is logged, outside the timeouts, and only for files the call fetched. A temporary link a crash leaves in `snapshots/` is now named per process (`<name>.hf-fm-link.<pid>.tmp`), listed by the next plan and removed. A copy hard-linked under several names is reclaimed once, by its link count. The repo-level skip says to wait for a running download (a held lock) or to run `clean-partial` (a partial), and no longer ends with "Nothing to reclaim: no snapshot file is a separate copy". One finding was kept as designed: when one blob of the copy's length cannot be read and the others differ, the error is the reason given, because the unread blob may be the match.
 - *Verified:* the full local gauntlet on stable and on 1.91 before each commit, `cargo doc -D warnings` on both feature sets, and the Linux mirror of `ci.yml` in WSL2 (fmt, both clippy passes, MSRV clippy and tests, tests in both forms; 273 library tests, the symlink-dependent ones running for real, as they print `skipped` on this Windows machine).
 
-**Out of scope:** dropping the blob (decided against above); sharing identical payloads *across* repos, which hard links could also do, but which changes the unit of work from a repo to the whole cache; reclaiming duplicates in dataset and Space repos (v0.12.5 lists them; dedupe is models-only, so the footer's pointer to the command appears only for model repos); hard links on a volume that does not support them, beyond skipping with a reason; and anything in the [v0.14.0 multi-GPU plan](multi-gpu-roadmap.md).
+**Out of scope:** dropping the blob (decided against above); sharing identical payloads *across* repos, which hard links could also do, but which changes the unit of work from a repo to the whole cache; reclaiming duplicates in dataset and Space repos (v0.12.5 lists them; dedupe is models-only, so the footer's pointer to the command appears only for model repos); hard links on a volume that does not support them, beyond skipping with a reason; and anything in the [v0.15.0 multi-GPU plan](multi-gpu-roadmap.md).
 
 ### v0.13.0 — `cache move <REPO_ID> <DIR>`: relocate a repo to another disk ✓
 
@@ -976,17 +976,94 @@ hf-fm cache move <REPO_ID|N> --back [--dry-run] [--yes] [--keep-original]
 - *Measured by the audit follow-up.* A move to `\\localhost\C$\…` (the admin share, a real UNC destination) from the build before the plan-time refusal copied everything, then failed the check through the link and was undone, with the cache entry whole and the copy kept for a resume; with the new probe it fails before copying, and with the plan-time refusal the dry run refuses it. (Git Bash's MSYS layer turns a leading `\\` into `\`, so a UNC path typed there reaches hf-fm as `\localhost\…`, which Windows reads as a folder on the current drive; PowerShell and cmd pass it intact.)
 - *Where acceptance stands.* Measured: the junction, the tools reading through it, `cache verify`, the free space within slack, `--back`, an interrupted copy resuming, and hard links surviving a move. The `cfg(unix)` arms ran on the WSL2 mirror of `ci.yml`, all steps green, with the symlink tests running for real (they print `skipped` here). Covered by unit tests only, not on real disks: a swap cut short and recovered (each state, including the empty directory of a cut-short junction and a link to a missing volume, is staged by hand in the tests), a swap that fails and is undone, and a volume that cannot hard-link (no such volume here). Not tested at all: a FAT32 or exFAT destination. Run: the real 159 GiB move (above).
 
-**Out of scope:** several repos per call; repos linked into `huggingface_hub`'s cache-wide blob store (refused, not rewritten); moving the whole cache, which `HF_HOME` already does; a destination on a network share (refused at plan time on Windows, and by the probe as a backstop); and anything in the [v0.14.0 multi-GPU plan](multi-gpu-roadmap.md).
+**Out of scope:** several repos per call; repos linked into `huggingface_hub`'s cache-wide blob store (refused, not rewritten); moving the whole cache, which `HF_HOME` already does; a destination on a network share (refused at plan time on Windows, and by the probe as a backstop); and anything in the [v0.15.0 multi-GPU plan](multi-gpu-roadmap.md).
 
 ---
 
-### v0.14.0 — Multi-GPU + multi-context `--check-gpu` matrix
+### v0.13.1 — `du` names the links that do not resolve (the 2026-12-05 SSD swap)
 
-Moved to the [multi-GPU roadmap](multi-gpu-roadmap.md) on 2026-10-31: its theme is GPU reach, not cache management, and it waits on hardware (a second GPU) rather than on anything in the v0.12.x line. `--check-gpu all`, `--check-gpu --context-sweep`, `--check-gpu --processes` and the gated-repo estimated verdict are all there, with the reference analysis for the RTX 5050 in the PCIEX2 slot.
+**Status: planned** for 2026-12-05.
+
+Asked for by the [SSD-swap note](../dogfooding-feedbacks/hf-fm-dogfooding-ssd-migration-dangling-junctions.md). The disk behind `D:` was replaced, and the two repos that v0.13.0's `cache move` had put there were copied to the new disk by robocopy. While the new disk was still `E:`, both junctions pointed at a `D:` that did not exist. `hf-fm du` then listed 71 repos and 459.29 GiB, exited 0 and said nothing; with `D:` back it listed 73 repos and 618.86 GiB. A user would conclude that `gpt2` and the 159 GiB CLT had never been downloaded, or had been deleted.
+
+The cause is one line. `du_listing` (in the binary) keeps a repo only if it has bytes, files or a partial download. A link whose target is gone walks to zero of each, so it is dropped. That list feeds `du`, `du --tree`, `du --json` and every `<N>` index. `cache gc` is already safe: `relocated_target` falls back to `read_link`, so the dangling repo still counts as relocated, and gc skips it.
+
+The note has four findings. This patch takes finding 1 (`du`), finding 4 (an outside copy flattens hard links: documented) and the wording point (`MISSING` reads as "lost"). Findings 2 and 3, the drive letter a junction stores and re-pointing a link at a copy already in place, change how `cache move` writes links, and are [v0.14.0](#v0140--cache-move---relink-and-junctions-that-follow-their-disk).
+
+**Command.**
+
+```
+hf-fm du [--strict]
+```
+
+**Compatibility.** A patch, additive throughout:
+- `du` text gains rows and one footer line. `--json` gains one per-repo key, written only when true. `--strict` is new and opt-in.
+- `cache verify`'s text changes one word, `MISSING` to `not cached`. There is no `--json` for verify, so no machine-readable value changes.
+- The Rust API gains two functions. `CachedModelSummary` is not `#[non_exhaustive]`, so it gains no field.
+
+**Decisions** (confirmed by the maintainer on 2026-12-05).
+
+1. *Detection follows the link.* A cache entry is dangling when `symlink_metadata` says it is a link and `Path::exists` on the entry, which follows the link from where it sits, is false. A check on `symlink_metadata` alone would repeat the mistake the note found in PowerShell's `Test-Path`, which reports True for a dangling junction.
+2. *Dangling rows sort last.* `du_listing`'s sort is by size and stable, so a 0-byte row lands after every repo with bytes, and no existing index moves. The rows count in `total (N repos)`, so the footer's count matches the indices.
+3. *The exit code changes only under `--strict`.* By default `du` still exits 0 and reports; `du --strict` exits non-zero after its normal output when a link does not resolve. `status --strict` is a v0.14.0 candidate.
+4. *`status` keeps its `MISSING`.* There it is the "still to download" column of a Hub listing, with the JSON state `"missing"`. Only `cache verify`, where the note read it as "lost", says `not cached`.
+
+| Item | Scope | Origin |
+|---|---|---|
+| 1. Library | `cache::relocated_target_missing(repo_dir) -> bool` and its ID-addressed twin `cache::repo_relocated_target_missing(repo_type, repo_id)`, shaped like `relocated_target` and `repo_relocated_to`. | Decision 1. |
+| 2. `du` lists the row | The row prints `—` for its size and files, then `→ <target>  TARGET MISSING`. The footer adds one line, `N repos behind links that do not resolve; their bytes are not counted`, with what to do: reconnect the disk under the same letter, or remove the link with `cache delete <N>`. `du --tree` gets the same, `du --json` gets `"target_missing": true` on such a repo, and `du <REPO|N>` says that the link does not resolve, instead of "No cached files found". | Finding 1. |
+| 3. `du --strict` | Exits non-zero, naming the count, when any link in the listing does not resolve; with `du <REPO>`, when that repo's does. Text, `--tree` and `--json` print in full first. | Finding 1 ("a `--strict` mode … could exit non-zero for scripts"). |
+| 4. Honest messages elsewhere | `cache path` and `cache verify` on such a repo say that its cache entry is a link to `<target>`, which does not resolve, not that it "is not cached". `status` without an argument shows `TARGET MISSING` instead of `ok`; `status <repo>` names the dangling link instead of listing every file as missing. | Finding 1. |
+| 5. `cache verify` wording | `not cached` replaces `MISSING`, on each line and in the summary. The library's `VerifyStatus::Missing` keeps its name. | The note's wording point. |
+| 6. Docs: moving the disk itself | One section, at `cache move` in `cli-reference.md`, with a pointer from `cache dedupe`, plus the FAQ and the cache tutorial. (a) robocopy, Explorer, `cp` without `-a` and `rsync` without `-H` copy a hard link as two files, so a repo `cache dedupe`'d before the copy is inflated again: rerun `cache dedupe`. (b) A junction or symlink stores a path with its drive letter, so give the new disk the old letter **before** reconnecting the old disk; otherwise the links silently resolve to the old copy. (c) Check with `du` (no `TARGET MISSING`, or `--strict`) and `cache verify <repo>`. (d) Until v0.14.0, a letter that cannot be kept means `cache delete <repo>` (which removes only the link) and a link made by hand. Also the `du --json` schema in `cli-reference.md`, which lacks `stranded_moves` today. | Finding 4. |
+| 7. Tests | The CLI tests stage a relocated repo with `mklink /J` (no privilege needed, so they run here) and delete or rename its target. They check: the row and the footer sentence, asserted whole; the row's place and the indices before it; the JSON key and its absence on a live link; `--tree`; `--strict` on a dangling and on a live link; `status`; the `cache path` and `cache verify` errors; and a target renamed back. Unit tests cover item 1 on a plain directory, a missing path, a live link and a dangling one. | `CLAUDE.md`'s CI blind spots. |
+
+**Implementation order.** The library function, then `du` and `--strict`, then the other messages and the verify wording, the docs last, from the built binary.
+
+**Acceptance.**
+- A release build in a temp `HF_HOME` on `C:` reproduces the note. A small repo is moved by `cache move` to `D:`, and its target is renamed away. `du` lists it last as `TARGET MISSING` with the footer, `--json` flags it, `--strict` exits non-zero, `du <N>`, `cache path`, `cache verify` and `status` say why, and `cache delete <N>` removes the link. Once the target is renamed back, everything is as before, and `--strict` exits 0.
+- On the maintainer's real cache, `du` is unchanged (73 repos, 618.86 GiB), and `cache verify gpt2` reports `10 not cached`.
+
+**Out of scope:** re-pointing a link (v0.14.0); volume-GUID link targets (v0.14.0); any change to `cache gc`, which already skips such a repo; `status --strict`.
 
 ---
 
-### `inspect` pickle-safety verdict — candidate (post-v0.14, gated on anamnesis)
+### v0.14.0 — `cache move --relink`, and junctions that follow their disk
+
+**Status: proposed**, after v0.13.1; the volume-GUID half is gated on the spike below.
+
+The [SSD-swap note](../dogfooding-feedbacks/hf-fm-dogfooding-ssd-migration-dangling-junctions.md)'s findings 2 and 3:
+- *A junction stores a drive letter.* The new disk had to be re-lettered `E:` to `D:` before the old one was reconnected. Otherwise the old disk would have taken `D:` back, the junctions would have resolved again to the old copy, and every check would have passed on the wrong bytes.
+- *Nothing re-points a link at a copy already in place.* `cache move` copies again (159 GiB here), and needs a readable source, which a dangling link does not have.
+
+It is a minor release because it adds a mode to a command that replaces links, and because it changes the link format that `cache move` writes.
+
+**Command.**
+
+```
+hf-fm cache move <REPO_ID|N> --relink <DIR> [--dry-run] [--yes]
+```
+
+**Design, to be settled with the maintainer before work starts.**
+
+| Item | Scope | Origin |
+|---|---|---|
+| 1. `--relink` | Adopts `<DIR>/<folder>`, a copy already in place, without copying it. That copy must read as a repo (`blobs/` or `snapshots/`), and every LFS file must pass the SHA-256 check against the Hub that `cache verify` makes. Its tree must also match the old target where that is still readable. Then the link is replaced, in the crash-safe order v0.13.0 uses for its swap. It works when the old target is gone (the dangling case), and its preview names the old and the new target. | Finding 3 (proposal 2). |
+| 2. Volume-GUID targets (gated) | New junctions point at `\\?\Volume{GUID}\…`, so a moved repo follows its disk, not its letter. `du`, `cache path` and the previews map the GUID back to the volume's current letter for display. `--relink` onto the same directory migrates a v0.13.0 lettered junction. | Finding 2 (proposal 3). |
+| 3. The spike, before item 2 | Show, on this machine, that a junction to `\??\Volume{GUID}\…` resolves the same way for Windows itself (Explorer, `dir`, opening a file: mounted folders already use such paths), `std::fs::canonicalize` and `read_link`, `hf-hub`, and `huggingface_hub` (`scan_cache_dir`, `try_to_load_from_cache`). Also show that it survives a re-lettering and that the GUID-to-letter mapping is readable without privilege. If any of these fails, item 2 becomes a candidate entry and v0.14.0 ships item 1 alone. | The note's "to check first". |
+| 4. Candidate: `status --strict` | The exit code of v0.13.1's `du --strict`, for the repo-level view. | v0.13.1, decision 3. |
+
+**Out of scope:** Unix (a symlink names a mount point, and remounting a disk at the same path is the system's job); several repos per call, as in v0.13.0.
+
+---
+
+### v0.15.0 — Multi-GPU + multi-context `--check-gpu` matrix
+
+Renumbered from v0.14.0 on 2026-12-05, when v0.14.0 took `cache move --relink`. Moved to the [multi-GPU roadmap](multi-gpu-roadmap.md) on 2026-10-31: its theme is GPU reach, not cache management, and it waits on hardware (a second GPU) rather than on anything in the v0.12.x line. `--check-gpu all`, `--check-gpu --context-sweep`, `--check-gpu --processes` and the gated-repo estimated verdict are all there, with the reference analysis for the RTX 5050 in the PCIEX2 slot.
+
+---
+
+### `inspect` pickle-safety verdict — candidate (post-v0.15, gated on anamnesis)
 
 Surfaced by the June 2026 [Rust-ecosystem survey](../rust-ecosystem-comparison.md) (the `llm_hunter` entry): no Rust tool gives an *offline, load-safety* verdict on a PyTorch `.pth`, and the one forensic tool adjacent to the space explicitly disclaims pickle-opcode analysis. anamnesis already understands pickle safety — its `.pth` parser enforces a strict GLOBAL allowlist (weights-only-equivalent) and the v0.6.6 pickle-VM hardening means a crafted file can't DoS the parser. The only missing piece is *surfacing* it.
 
@@ -999,7 +1076,7 @@ Surfaced by the June 2026 [Rust-ecosystem survey](../rust-ecosystem-comparison.m
 
 **Why it fits, and where it stops.** It extends "inspect before you download" to "is it safe to *load*" — on-mission, leveraging capability already built, and differentiated from candle's own pickle reader (no allowlist, no signal). Deliberately a *thin surface over what the parser already knows* — **not** a malware-DB scanner or entropy/forensic profiler (that is `llm_hunter` / `modelscan`'s lane, consciously passed on). Prior art exists (`picklescan`, Protect AI `modelscan`, HuggingFace's server-side upload scanning), so the value is the **offline, Rust-native CLI verdict** for consumers outside the Python tooling path (e.g. a candle-mi pipeline), not novelty.
 
-**Provisional placement:** a small v0.14.x patch or the v0.15 opener once the anamnesis scan API lands; the version is deliberately unassigned until then.
+**Provisional placement:** a small v0.15.x patch or the v0.16 opener once the anamnesis scan API lands; the version is deliberately unassigned until then.
 
 ---
 
