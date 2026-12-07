@@ -330,12 +330,13 @@ if cache::repo_relocated_target_missing(cache::RepoType::Model, "gpt2")? {
 }
 ```
 
-On Windows, a link that `apply_move` writes since v0.14.0 names the volume (`\\?\Volume{GUID}\…`), found with `mountvol`, so it follows the disk under any drive letter. `MovePlan::link_target` is the path the link will hold, and `MovePlan::link_fallback` the reason it holds the drive letter instead, when `mountvol` names no volume; `MoveReport` carries both for the link actually written. For such a link, `cache::relocated_volume_connected` (since v0.14.0) says which cause leaves it dangling, `Some(false)` for a volume that is not connected and `Some(true)` for a directory gone from one that is; it returns `None` for a link that holds a drive letter, where a letter that is back may belong to another disk:
+On Windows, a link that `apply_move` writes since v0.14.0 names the volume (`\\?\Volume{GUID}\…`), found with `mountvol`, so it follows the disk under any drive letter. `MovePlan::link_target` is the path the link will hold, and `MovePlan::link_fallback` the reason it holds the drive letter instead, when `mountvol` names no volume; `MoveReport` carries both for the link actually written. For such a link, once it is known not to resolve, `cache::relocated_volume_connected` (since v0.14.0) says which cause leaves it dangling (it looks at the volume only, so ask `relocated_target_missing` first), `Some(false)` for a volume that is not connected and `Some(true)` for a directory gone from one that is; it returns `None` for a link that holds a drive letter, where a letter that is back may belong to another disk:
 
 ```rust
 use hf_fetch_model::cache;
 
-if let Some(target) = cache::repo_relocated_to(cache::RepoType::Model, "gpt2")? {
+let dangling = cache::repo_relocated_target_missing(cache::RepoType::Model, "gpt2")?;
+if let (true, Some(target)) = (dangling, cache::repo_relocated_to(cache::RepoType::Model, "gpt2")?) {
     match cache::relocated_volume_connected(&target) {
         Some(false) => eprintln!("reconnect the disk, under any drive letter"),
         Some(true) => eprintln!("the directory is gone from {}", target.display()),

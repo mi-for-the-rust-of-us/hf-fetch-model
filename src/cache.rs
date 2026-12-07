@@ -704,8 +704,9 @@ pub fn relocated_target(repo_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Whether `repo_dir` is a symlink or a Windows junction whose target cannot
-/// be reached (new in v0.13.1): the disk it names is unplugged or has another
-/// drive letter, or the target was deleted or renamed.
+/// be reached (new in v0.13.1): the disk it names is unplugged (or, for a
+/// link that holds a drive letter, has another letter), or the target was
+/// deleted or renamed.
 ///
 /// Such a repo reads as empty, since every walk through the link finds
 /// nothing; [`relocated_target`] still reports the target the link names.
@@ -791,9 +792,12 @@ pub fn volume_label(path: &Path) -> Option<String> {
 /// (`\\?\Volume{…}\…`, the form `cache move` writes on Windows from v0.14.0
 /// on), whether that volume is connected (new in v0.14.0).
 ///
-/// It tells the two reasons such a link can stop resolving apart: its disk is
-/// not connected (`Some(false)`), or the disk is there and the directory is
-/// not on it, having been deleted, renamed or moved (`Some(true)`). `None`
+/// For a link already known not to resolve ([`relocated_target_missing`]),
+/// it tells the two reasons apart: its disk is not connected (`Some(false)`),
+/// or the disk is there and the directory is not on it, having been deleted,
+/// renamed or moved (`Some(true)`). It looks at the volume only, never at the
+/// directory, so a live link to a volume with no drive letter also gives
+/// `Some(true)`. `None`
 /// for any other target, a drive-letter one included: a drive root that
 /// exists may belong to another disk that took the letter, so it says nothing
 /// about the target's own disk.

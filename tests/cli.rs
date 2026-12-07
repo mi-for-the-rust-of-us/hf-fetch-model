@@ -7474,6 +7474,40 @@ fn du_warns_about_a_relink_cut_short_and_the_next_relink_finishes_it() {
     assert!(!move_dir.exists(), "nothing is left in the move dir");
 }
 
+/// A plain `cache move` of a repo whose relink was cut short says, in its
+/// preview, that it renames the relink's new link into place first.
+#[test]
+fn cache_move_preview_names_a_relink_cut_short() {
+    let dir = temp_hf_home();
+    let Some(target) = stage_relocated_repo(dir.path(), "models--test-org--moved") else {
+        return;
+    };
+    let hub = dir.path().join("hub");
+    let move_dir = hub.join(".hf-fm-move");
+    std::fs::create_dir_all(&move_dir).expect("create the move dir");
+    assert!(try_dir_link(
+        &target,
+        &move_dir.join("models--test-org--moved.relink")
+    ));
+    remove_dir_link(&hub.join("models--test-org--moved"));
+
+    let (stdout, stderr, success) = run(hf_fm()
+        .env("HF_HOME", dir.path())
+        .args(["cache", "move", "test-org/moved"])
+        .arg(dir.path().join("elsewhere"))
+        .arg("--dry-run"));
+    assert!(success, "the dry run should succeed: {stderr}");
+    let line = format!(
+        "  An interrupted relink left its new link in {}: it is renamed into place, which is \
+         the whole move.",
+        move_dir.display()
+    );
+    assert!(
+        stdout.lines().any(|l| l == line),
+        "missing line {line:?} in:\n{stdout}"
+    );
+}
+
 /// A junction made before v0.14.0 holds the drive letter; relinking it onto
 /// the copy it already leads to rewrites it to name the volume, and says that
 /// only its form changes. A second relink has nothing to do.

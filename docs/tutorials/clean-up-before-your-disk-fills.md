@@ -2,9 +2,9 @@
 
 *See what the HuggingFace cache holds, decide what to keep, and reclaim the rest — with a dry-run before anything is deleted.*
 
-*~3,130 words · about 13 min read*
+*~3,360 words · about 13 min read*
 
-<!-- Last updated: 2026-12-05, hf-fm v0.13.1 -->
+<!-- Last updated: 2026-12-07, hf-fm v0.14.0 -->
 
 <!--
 STYLE CONVENTIONS for editing this tutorial — keep growth consistent.
@@ -287,7 +287,7 @@ Cache: C:\Users\Eric JACOPIN\.cache\huggingface\hub\models--microsoft--Phi-3.5-m
 20/20 complete, 0 partial, 0 missing
 ```
 
-With no repo, `hf-fm status` lists every cached model, each marked `ok`, `PARTIAL` or `TARGET MISSING` (a repo behind a link that does not resolve), and since v0.14.0 `hf-fm status --strict` exits non-zero when one is `TARGET MISSING`, as `du --strict` does, so a script can check the cache through either command.
+With no repo, `hf-fm status` lists every cached model, each marked `ok`, `PARTIAL` or `TARGET MISSING` (a repo behind a link that does not resolve), and since v0.14.0 `hf-fm status --strict` exits non-zero when one is `TARGET MISSING`, as `du --strict` does for every repo, datasets and Spaces included.
 
 Four states can appear, and the all-green run above shows only one. Start a download and interrupt it — close the laptop, drop the connection, hit Ctrl-C — then ask `status` what survived. Here is an ungated Llama-3.1-8B mirror, fetched with `--preset safetensors` and interrupted partway through its four shards:
 

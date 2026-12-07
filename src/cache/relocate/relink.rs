@@ -983,6 +983,7 @@ mod tests {
         );
         assert_eq!(p.bytes_to_copy(), 0);
         assert_eq!(p.files_to_hash, 2, "the blob and its snapshot copy");
+        // CAST: usize → u64, a buffer length always fits
         assert_eq!(p.bytes_to_hash, 2 * f.content.len() as u64);
         assert_eq!(p.unchecked_files, 1, "config.json: no blob has its length");
         assert!(
@@ -993,6 +994,7 @@ mod tests {
 
         let report = apply_move(&p, false).unwrap();
         assert_eq!(report.hashed_files, 2);
+        // CAST: usize → u64, a buffer length always fits
         assert_eq!(report.hashed_bytes, 2 * f.content.len() as u64);
         assert_eq!(report.unchecked_files, 1);
         assert_eq!(
@@ -1156,6 +1158,7 @@ mod tests {
         let _away = take_away(&old);
         let copied_blob = blobs_dir(&new_dir.join(FOLDER)).join(f.blob.file_name().unwrap());
         let mut bytes = f.content.clone();
+        // INDEX: the fixture's content is longer than a copy block, never empty
         bytes[0] ^= 1;
         std::fs::write(&copied_blob, &bytes).unwrap();
 
@@ -1180,6 +1183,7 @@ mod tests {
         let _away = take_away(&old);
         let copied = pointer_path(&new_dir.join(FOLDER), "c0ffee", "model.bin");
         let mut bytes = f.content.clone();
+        // INDEX: the fixture's content is longer than a copy block, never empty
         bytes[0] ^= 1;
         std::fs::write(&copied, &bytes).unwrap();
 

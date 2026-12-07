@@ -908,7 +908,8 @@ enum CacheCommands {
         repo_id: String,
 
         /// Directory to move the repo into; it lands in `<DIR>/<folder>`,
-        /// and `<DIR>` is created if missing.
+        /// and `<DIR>` is created if missing. With `--relink`, the directory
+        /// that already holds the copy at `<DIR>/<folder>`.
         #[arg(required_unless_present = "back", conflicts_with = "back")]
         dir: Option<PathBuf>,
 
@@ -940,7 +941,7 @@ enum CacheCommands {
         yes: bool,
 
         /// Print what would be copied and changed, without copying, changing
-        /// or prompting.
+        /// or prompting (with `--relink`, without hashing either).
         #[arg(long)]
         dry_run: bool,
     },
@@ -4131,10 +4132,13 @@ fn print_target_missing_footer(dangling: &[Option<&Path>]) {
                 "Reconnect the disk under the same drive letter or mount point",
             ));
         }
-        (false, true) => advice.push(String::from(
+        (false, true) => advice.push(String::from(if unplugged == 1 {
             "Reconnect the disk, under any drive letter, since the link names the volume \
-             and not its letter",
-        )),
+             and not its letter"
+        } else {
+            "Reconnect the disks, under any drive letters, since the links name their \
+             volumes and not their letters"
+        })),
         (true, true) => advice.push(String::from(
             "Reconnect each disk: under the same drive letter or mount point for a link \
              that names a letter, under any letter for one that names its volume",
@@ -4875,7 +4879,8 @@ struct DuRepoJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     relocated_to: Option<String>,
     /// `true` when the cache entry is a link that does not resolve (its disk
-    /// unplugged or re-lettered, or the target gone), so `size` and
+    /// unplugged, or re-lettered for a link that holds the letter, or the
+    /// target gone), so `size` and
     /// `file_count` read `0` whatever the repo holds (new in v0.13.1).
     /// Omitted when `false`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -6648,6 +6653,16 @@ fn print_move_preview(plan: &cache::MovePlan, keep_original: bool) {
             plan.aside.display(),
             if keep_original { "kept" } else { "deleted" }
         ),
+        // A move's `aside` is the `.swap` name; the relink's link sits beside it.
+        Some(cache::MoveRecovery::FinishRelink) => println!(
+            "  An interrupted relink left its new link in {}: it is renamed into place{}.",
+            plan.aside.parent().unwrap_or(&plan.aside).display(),
+            if finish {
+                ", which is the whole move"
+            } else {
+                " first"
+            }
+        ),
         // EXPLICIT: nothing left by an earlier run, nothing to say; future variants likewise
         _ => {}
     }
@@ -6916,6 +6931,7 @@ fn print_link_form(target: Option<&Path>, fallback: Option<&str>) {
                 );
             }
         }
+        // EXPLICIT: no link is made (a move back, or nothing to do), so nothing to say
         (None, _) => {}
     }
 }

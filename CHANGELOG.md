@@ -32,7 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the exit code `du --strict` gave `du` in 0.13.1: it is printed in full,
   text or `--json`, and the command then fails when a model's cache entry
   is a link that does not resolve (`TARGET MISSING`), naming how many. A
-  script can now check the cache through either command. With a repo
+  script can now check the cached models through either command (`du
+  --strict` also covers datasets and Spaces). With a repo
   argument nothing changes: `status <repo>` already fails, before asking
   the Hub, when that repo's link does not resolve.
 - **`hf-fm cache move <REPO> <DIR> --relink`: adopt a copy already in place.**
@@ -80,8 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`cache move --relink` migrates a link made before 0.14.0.** Relinking a
   repo onto the copy its link already leads to rewrites a link that holds the
   drive letter so that it names the volume. Nothing is copied; the copy is
-  checked as for any relink. A link already in that form is left alone
-  ("nothing to relink").
+  checked as for any relink. A link already in that form is refused, with a non-zero
+  exit, as "nothing to relink".
 
 ### Changed
 

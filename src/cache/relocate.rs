@@ -231,7 +231,7 @@ pub struct MovePlan {
     /// Why [`link_target`](Self::link_target) holds a drive letter, on
     /// Windows, when the volume's name could not be had from `mountvol`
     /// (new in v0.14.0). `None` when it names the volume, when no link is
-    /// made, and on every other platform, whose links name a mount point.
+    /// made, and on every other platform, whose links hold the path.
     pub link_fallback: Option<String>,
     /// For a relink, the files of the copy its offline check hashes, each
     /// physical file once: the blobs named by a `SHA256`, and the snapshot
@@ -361,9 +361,10 @@ pub struct MoveReport {
     pub hashed_bytes: u64,
     /// For a relink, the files no `SHA256` name could check (new in
     /// v0.14.0): blobs named by a git hash, snapshot files of no hex-named
-    /// blob's length, and those of such a length whose bytes match a blob
-    /// named by a git hash instead. `hf-fm cache verify` checks them against
-    /// the Hub.
+    /// blob's length, and those of such a length whose digest matches none
+    /// of the `SHA256` names of that length while a blob named by a git hash
+    /// has that length too (it may be that git file; its bytes are not
+    /// compared). `hf-fm cache verify` checks them against the Hub.
     pub unchecked_files: usize,
     /// For a relink, the links of the old target that are files of the
     /// length they resolve to in the copy, as a copy tool that follows links
