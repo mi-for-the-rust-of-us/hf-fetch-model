@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **A floor on `serde_json`: 1.0.157**, in `Cargo.toml` (the runtime and
+  the dev entry) and in `Cargo.lock` (from 1.0.154). It fixes
+  [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649)
+  (a `RawValue` deserialized from a `Map` skips JSON validation) and
+  [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650)
+  (a crafted `RawValue` key overflows the stack while a `Value` is parsed),
+  both published 2026-12-06. Neither reaches hf-fm's own build: hf-fm uses no
+  `RawValue`, and every path either advisory names sits behind
+  `serde_json`'s `raw_value` feature, which nothing in hf-fm's graph enables.
+  The floor is for library consumers such as candle-mi: Cargo unifies
+  features, so a graph that enables `raw_value` elsewhere would parse the
+  Hub's JSON through hf-fm on the affected path, and only a requirement, not
+  a lockfile, reaches that graph. A library user whose lockfile is older runs
+  `cargo update -p serde_json`.
+
 ### Changed
 
 - **`hypomnesis` requirement raised from 0.2.15 to 0.2.16.** 0.2.16 adds a
