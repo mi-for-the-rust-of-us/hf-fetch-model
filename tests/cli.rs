@@ -7472,3 +7472,66 @@ fn du_warns_about_a_relink_cut_short_and_the_next_relink_finishes_it() {
     assert!(entry_is_link(dir.path(), "models--test-org--moved"));
     assert!(!move_dir.exists(), "nothing is left in the move dir");
 }
+
+/// A junction made before v0.14.0 holds the drive letter; relinking it onto
+/// the copy it already leads to rewrites it to name the volume, and says that
+/// only its form changes. A second relink has nothing to do.
+#[cfg(windows)]
+#[test]
+fn cache_move_relink_rewrites_a_lettered_link_to_name_the_volume() {
+    let dir = temp_hf_home();
+    let Some(target) = stage_relocated_repo(dir.path(), "models--test-org--moved") else {
+        return;
+    };
+    let entry = dir.path().join("hub").join("models--test-org--moved");
+    let relink = || {
+        let mut command = hf_fm();
+        command
+            .env("HF_HOME", dir.path())
+            .args(["cache", "move", "test-org/moved"])
+            .arg(dir.path().join("elsewhere"))
+            .arg("--relink");
+        command
+    };
+    let (stdout, stderr, success) = run(relink().arg("--dry-run"));
+    if !success && stderr.contains("(nothing to relink)") {
+        eprintln!("skipped: mountvol names no volume here, so the link keeps its letter");
+        return;
+    }
+    assert!(success, "the dry run should succeed: {stderr}");
+    let canonical = std::fs::canonicalize(&target).expect("canonicalize the target");
+    // BORROW: explicit .to_string_lossy() for Path → str conversion
+    let lettered = canonical.to_string_lossy();
+    let lettered = lettered.strip_prefix(r"\\?\").unwrap_or(&lettered);
+    for line in [
+        format!(
+            "    at    {lettered}  (the link already leads there; only how it is written changes)"
+        ),
+        format!(
+            "  Then {} is written again to name the same copy. Nothing is copied or deleted, so \
+             no free space is needed.",
+            entry.display()
+        ),
+    ] {
+        assert!(
+            stdout.lines().any(|l| l == line),
+            "missing line {line:?} in:\n{stdout}"
+        );
+    }
+
+    let (stdout, stderr, success) = run(relink().arg("--yes"));
+    assert!(success, "the relink should succeed: {stderr}");
+    assert!(stdout.contains("  Relinked: "), "{stdout}");
+    assert!(!stdout.contains("The old target is left"), "{stdout}");
+    let held = std::fs::read_link(&entry).expect("read the new link");
+    assert!(
+        // BORROW: explicit .to_string_lossy() for Path → str conversion
+        held.to_string_lossy().starts_with(r"\\?\Volume{"),
+        "{}",
+        held.display()
+    );
+
+    let (_stdout, stderr, success) = run(relink().arg("--yes"));
+    assert!(!success, "a second relink has nothing to do");
+    assert!(stderr.contains("(nothing to relink)"), "{stderr}");
+}

@@ -6947,7 +6947,10 @@ fn print_relink_preview(plan: &cache::MovePlan) {
         plan.files,
         pluralize(plan.files, "file", "files")
     );
-    if *from_resolves && from == &plan.destination {
+    // A link already to the copy, written by its drive letter: only its form
+    // changes (v0.14.0).
+    let in_place = *from_resolves && from == &plan.destination;
+    if in_place {
         println!(
             "    at    {}  (the link already leads there; only how it is written changes)",
             plan.destination.display()
@@ -6977,14 +6980,19 @@ fn print_relink_preview(plan: &cache::MovePlan) {
         pluralize(plan.files_to_hash, "file", "files"),
         format_size(plan.bytes_to_hash)
     );
+    let (then, kept) = if in_place {
+        ("written again to name the same copy", "")
+    } else if *from_resolves {
+        (
+            "pointed at the copy",
+            ", and the old target is left where it is",
+        )
+    } else {
+        ("pointed at the copy", "")
+    };
     println!(
-        "  Then {} is pointed at the copy. Nothing is copied or deleted, so no free space is needed{}.",
-        plan.entry.display(),
-        if *from_resolves {
-            ", and the old target is left where it is"
-        } else {
-            ""
-        }
+        "  Then {} is {then}. Nothing is copied or deleted, so no free space is needed{kept}.",
+        plan.entry.display()
     );
 }
 
