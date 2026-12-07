@@ -15,6 +15,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "hypomnesis error" text. hf-fm still leaves `hypomnesis`'s `rocm` feature
   off, so no ROCm backend is compiled in. `Cargo.lock` also takes clap 4.6.10,
   globset 0.4.22, rustls 0.23.47 and sha2 0.11.3.
+- **`docs/rust-ecosystem-comparison.md` re-baselined from v0.12.2 to
+  v0.13.1**, with every competitor re-checked and a 14th axis, DiskLayout,
+  for what v0.12.5 to v0.13.1 added (duplicate copies, `cache dedupe`,
+  `cache move`, links that do not resolve). No other Rust or Python tool
+  found does any of it. Two October claims of uniqueness are withdrawn:
+  `xpeek` diffs two Hub repos remotely, and `loadmaster` models KV (MLA
+  included) and plans `--n-cpu-moe` offload from real headers. Remote
+  four-format inspection is narrower, since `xpeek` reads safetensors, GGUF
+  and PyTorch over HTTP Range.
+- **The other documents now agree with the survey.** The README links it
+  from its documentation table. The FAQ's comparison with `huggingface-cli`
+  names the cache work as a fourth difference, a new entry says what
+  `xpeek`, `loadmaster`, `sift` and `llmfit` each do better and where hf-fm
+  stands alone, and the `.pth` safety answer points to `xpeek check` for a
+  load-safety verdict, which `inspect` does not give. The roadmap's
+  pickle-safety candidate records that `xpeek check` closed the gap it was
+  opened for. `architecture.md` lists the disk work (`cache dedupe`,
+  `cache move`, dangling links).
 
 ## [0.13.1] — `du` names the links that do not resolve
 

@@ -38,6 +38,7 @@ A living list of the questions we and our early users have actually run into. If
 - [About hf-fetch-model](#about-hf-fetch-model)
   - [What is hf-fm? How does it differ from `huggingface-cli`?](#what-is-hf-fm-how-does-it-differ-from-huggingface-cli)
   - [How does it differ from `safetensors_explorer`?](#how-does-it-differ-from-safetensors_explorer)
+  - [How does it compare with other Rust tools such as `xpeek`, `loadmaster`, `sift` or `llmfit`?](#how-does-it-compare-with-other-rust-tools-such-as-xpeek-loadmaster-sift-or-llmfit)
   - [Why the two binary names, `hf-fetch-model` and `hf-fm`?](#why-the-two-binary-names-hf-fetch-model-and-hf-fm)
   - [Is it stable? What does a `0.9.x` version number mean?](#is-it-stable-what-does-a-09x-version-number-mean)
 - [Installation and authentication](#installation-and-authentication)
@@ -89,11 +90,12 @@ A living list of the questions we and our early users have actually run into. If
 
 ### What is hf-fm? How does it differ from `huggingface-cli`?
 
-`hf-fetch-model` is a Rust CLI and library for downloading, inspecting, and comparing HuggingFace models. It overlaps with Python's `huggingface-cli` on the basics (fetch a repo, list files, manage the cache) but diverges in three places:
+`hf-fetch-model` is a Rust CLI and library for downloading, inspecting, and comparing HuggingFace models. It overlaps with Python's `hf` CLI (formerly `huggingface-cli`) on the basics (fetch a repo, list files, manage the cache) but diverges in four places:
 
 1. it downloads large files with many parallel HTTP connections,
-2. it can read a model's tensor-name/dtype/shape metadata **without downloading the weights**, via narrow HTTP Range requests against the file header — `.safetensors`, `.npz`, `.gguf`, and `.pth`, all remotely,
-3. it ships as a standalone binary with no Python dependency. It writes to the same cache directory as Python `huggingface_hub`, so the two tools coexist happily.
+2. it can read a model's tensor-name/dtype/shape metadata **without downloading the weights**, via narrow HTTP Range requests against the file header — `.safetensors`, `.npz`, `.gguf`, and `.pth`, all remotely. `hf` itself has no command that lists tensors (its `models` group has `ls`, `info` and `card`); the Python extension [`hf-mem`](https://github.com/alvarobartt/hf-mem) reads the same headers for its memory estimates,
+3. it manages where the cache's bytes sit: `du` names the second copies Windows caches hold, `cache dedupe` reclaims them as hard links, `cache move` relocates a repo to another disk behind a link, and a link whose disk has gone is reported instead of the repo vanishing. `hf cache` has `ls`, `rm`, `prune` and `verify`, and none of these,
+4. it ships as a standalone binary with no Python dependency. It writes to the same cache directory as Python `huggingface_hub`, so the two tools coexist happily.
 
 ### How does it differ from `safetensors_explorer`?
 
@@ -104,6 +106,17 @@ A living list of the questions we and our early users have actually run into. If
 3. `safetensors_explorer` currently covers **safetensors and GGUF**; hf-fm covers **safetensors, NumPy `.npz`, GGUF, and PyTorch `.pth`** — all four remote or cached (remote NPZ since v0.11.0, remote safetensors since v0.11.1, remote GGUF since v0.11.2, remote `.pth` since v0.11.4).
 
 Reach for `safetensors_explorer` when you want to sit at a TUI and explore a model locally; reach for `hf-fm inspect` when you want to preview a remote model before downloading, or when you want text output you can pipe and paste.
+
+### How does it compare with other Rust tools such as `xpeek`, `loadmaster`, `sift` or `llmfit`?
+
+Several Rust tools now do part of what hf-fm does, and a few do it better on their own axis. The [ecosystem survey](rust-ecosystem-comparison.md) scores 30-odd of them on hf-fm's 14 capability areas and is re-checked at each survey date; in short, as of December 2026:
+
+- [`xpeek`](https://github.com/samehaisaa/xpeek) reads safetensors, GGUF and PyTorch headers over HTTP Range too, diffs two Hub repos remotely (across formats, and on tensor values), and gives a pickle load-safety verdict (`xpeek check`), which hf-fm does not.
+- [`loadmaster`](https://github.com/bercaakbayir/loadmaster) plans GPU fit from real GGUF and safetensors headers, including MLA attention (which `--check-gpu` skips), `--n-cpu-moe` offload and a split across several GPUs, and prints the `llama-server` command to run.
+- [`sift`](https://github.com/maxgfr/sift) ranks a repo's quants from their real headers, on quality, with a speed estimate; it fits them against host memory, not VRAM.
+- [`llmfit`](https://github.com/AlexsJones/llmfit), by far the most used, answers "which models fit this machine?" from a catalog, across GPU vendors and machines.
+
+None of them downloads into or manages the HuggingFace cache. What hf-fm alone offers is that side: SHA-256 verification against the Hub, `gc`, and the disk work above (duplicates, `cache dedupe`, `cache move`, links that do not resolve), together with `quants`, which gathers a model's quantized siblings across repos, and the same functions as a documented library. Pick the tool for the question: hf-fm when the question is about an HF repo and the cache it lands in, one of these when it is about one file, one launch, or one machine.
 
 ### Why the two binary names, `hf-fetch-model` and `hf-fm`?
 
@@ -469,6 +482,8 @@ Four tensor formats, all remote via HTTP Range or cached: `.safetensors` (remote
 ### Is it safe to `inspect` a `.pth` file from a repo I don't trust?
 
 Yes — hf-fm never executes arbitrary code from a `.pth` file, cached or remote. PyTorch's `.pth` format is a ZIP archive containing a pickle stream (`data.pkl`); Python's own `pickle.load()` can execute arbitrary code embedded in that stream, which is the well-known reason `torch.load(weights_only=False)` is considered unsafe on untrusted files. hf-fm never touches Python's pickle loader — the `anamnesis` parser crate implements its own minimal pickle interpreter (~36 opcodes) with an explicit `GLOBAL` allowlist: only PyTorch tensor-reconstruction calls (`torch._utils._rebuild_tensor_v2` and friends) and `collections.OrderedDict` are permitted, and any other reference is rejected before it can do anything. The parser is additionally hardened against unguarded-allocation denial of service — a crafted file that declares an astronomical pickle size or tensor count fails fast with a clear error instead of driving a multi-GiB allocation. `inspect` reads metadata only — no tensor data is ever materialised, cached or remote — so the blast radius of a malicious `.pth` is "the parse returns an error," not "arbitrary code runs."
+
+What `inspect` does not give is a verdict on whether the file is safe for *you* to `torch.load`: a rejected global surfaces as a parse error, not an itemised report. For that verdict, [`xpeek check`](https://github.com/samehaisaa/xpeek) audits a pickle's opcodes and globals without running it, locally or over HTTP Range.
 
 ### I got a `checksum mismatch` error — what do I do?
 
