@@ -381,6 +381,15 @@ See also: hf-fm list-families, hf-fm discover")]
         /// Output the status report as JSON.
         #[arg(long)]
         json: bool,
+        /// Exit non-zero when a listed repo's cache entry is a link that does
+        /// not resolve (`TARGET MISSING`), after the usual output.
+        ///
+        /// The same check as `du --strict`, for the listing of every cached
+        /// model. With a repo argument it changes nothing: `status <repo>`
+        /// already exits non-zero, before asking the Hub, when that repo's
+        /// link does not resolve.
+        #[arg(long)]
+        strict: bool,
     },
     /// Compare tensor layouts between two models.
     ///
@@ -1223,6 +1232,9 @@ fn run(cli: Cli) -> Result<(), FetchError> {
             token,
             preset,
             json,
+            // The repo's own dangling link is already an error in
+            // `run_status`, `--strict` or not.
+            strict: _,
             // BORROW: explicit .as_str()/.as_deref() for owned → borrowed conversions
         }) => run_status(
             resolve_status_arg(repo_id.as_str())?.as_str(),
@@ -1234,8 +1246,9 @@ fn run(cli: Cli) -> Result<(), FetchError> {
         Some(Commands::Status {
             repo_id: None,
             json,
+            strict,
             ..
-        }) => run_status_all(json),
+        }) => run_status_all(json, strict),
         // BORROW: explicit .as_str()/.as_deref() for owned → borrowed conversions
         Some(Commands::Diff {
             repo_a,
@@ -3587,12 +3600,28 @@ fn format_quant_lines(quant_info: Option<&inspect::QuantInfo>) -> Vec<String> {
     ]
 }
 
-fn run_status_all(json: bool) -> Result<(), FetchError> {
+/// `status` with no repo argument: one line per cached model, or JSON.
+///
+/// With `strict`, the listing is printed in full, then the command fails when
+/// a model's cache entry is a link that does not resolve (v0.14.0), as
+/// `du --strict` does.
+///
+/// # Errors
+///
+/// Returns [`FetchError::InvalidArgument`] when `strict` and a listed model's
+/// link does not resolve, and the errors of [`cache::cache_summary`] and
+/// [`cache::hf_cache_dir`].
+fn run_status_all(json: bool, strict: bool) -> Result<(), FetchError> {
     let cache_dir = cache::hf_cache_dir()?;
     let summaries = cache::cache_summary()?;
+    let missing_count = summaries
+        .iter()
+        .filter(|s| target_missing(s, &cache_dir))
+        .count();
 
     if json {
-        return print_status_all_json(&summaries, &cache_dir);
+        print_status_all_json(&summaries, &cache_dir)?;
+        return strict_verdict(strict, missing_count);
     }
 
     if summaries.is_empty() {
@@ -3639,7 +3668,7 @@ fn run_status_all(json: bool) -> Result<(), FetchError> {
         pluralize(summaries.len(), "model", "models")
     );
 
-    Ok(())
+    strict_verdict(strict, missing_count)
 }
 
 /// Resolves a repo argument to a cached repo's type and ID.

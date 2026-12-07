@@ -7037,3 +7037,95 @@ fn a_link_to_a_volume_that_is_not_connected_says_so() {
         "and says why, got:\n{stderr}"
     );
 }
+
+// -----------------------------------------------------------------------
+// v0.14.0: `status --strict`
+// -----------------------------------------------------------------------
+
+#[test]
+fn status_help_shows_strict_flag() {
+    let (stdout, _, success) = run(hf_fm().args(["status", "--help"]));
+    assert!(success);
+    assert!(stdout.contains("--strict"), "got:\n{stdout}");
+}
+
+/// `status --strict` prints the listing in full and then fails when a listed
+/// repo's link does not resolve, as `du --strict` does, in text and in
+/// `--json`. A live link, an empty cache and the target brought back pass.
+#[test]
+fn status_strict_fails_on_a_dangling_link_after_its_output() {
+    let dir = temp_hf_home();
+    let (stdout, stderr, success) = run(hf_fm()
+        .env("HF_HOME", dir.path())
+        .args(["status", "--strict"]));
+    assert!(success, "an empty cache passes: {stderr}");
+    assert!(stdout.contains("No models found"), "got:\n{stdout}");
+
+    let Some(target) = stage_relocated_repo(dir.path(), "models--test-org--moved") else {
+        return;
+    };
+    for args in [
+        &["status", "--strict"][..],
+        &["status", "--strict", "--json"][..],
+    ] {
+        let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args(args));
+        assert!(success, "a live link passes ({args:?}): {stderr}");
+        assert!(stdout.contains("test-org/moved"), "got:\n{stdout}");
+    }
+
+    let away = dir.path().join("away");
+    std::fs::rename(&target, &away).expect("the disk behind the link goes away");
+
+    let (stdout, _stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).arg("status"));
+    assert!(success, "without --strict, status still exits 0");
+    assert!(stdout.contains("TARGET MISSING"), "got:\n{stdout}");
+
+    let (stdout, stderr, success) = run(hf_fm()
+        .env("HF_HOME", dir.path())
+        .args(["status", "--strict"]));
+    assert!(!success, "--strict fails on the dangling link");
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.contains("test-org/moved") && l.ends_with("  TARGET MISSING")),
+        "after printing the listing, got:\n{stdout}"
+    );
+    assert!(
+        stderr.contains("1 repo is behind a link that does not resolve (--strict)"),
+        "and says why, got:\n{stderr}"
+    );
+
+    let (stdout, stderr, success) = run(hf_fm()
+        .env("HF_HOME", dir.path())
+        .args(["status", "--strict", "--json"]));
+    assert!(!success, "--strict --json fails too");
+    let json = parse_json(&stdout);
+    assert_eq!(
+        json.pointer("/repos/0/target_missing"),
+        Some(&Value::Bool(true)),
+        "after printing valid JSON, got:\n{stdout}"
+    );
+    assert!(
+        stderr.contains("(--strict)"),
+        "the verdict is on stderr, got:\n{stderr}"
+    );
+
+    let (_stdout, stderr, success) =
+        run(hf_fm()
+            .env("HF_HOME", dir.path())
+            .args(["status", "test-org/moved", "--strict"]));
+    assert!(
+        !success,
+        "with a repo argument it fails, as without --strict"
+    );
+    assert!(
+        stderr.contains("test-org/moved is a link that does not resolve"),
+        "got:\n{stderr}"
+    );
+
+    std::fs::rename(&away, &target).expect("the disk comes back");
+    let (_stdout, stderr, success) = run(hf_fm()
+        .env("HF_HOME", dir.path())
+        .args(["status", "--strict"]));
+    assert!(success, "and all is as before: {stderr}");
+}

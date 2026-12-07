@@ -24,6 +24,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a lockfile, reaches that graph. A library user whose lockfile is older runs
   `cargo update -p serde_json`.
 
+### Added
+
+- **`hf-fm status --strict`.** The listing of every cached model now has
+  the exit code `du --strict` gave `du` in 0.13.1: it is printed in full,
+  text or `--json`, and the command then fails when a model's cache entry
+  is a link that does not resolve (`TARGET MISSING`), naming how many. A
+  script can now check the cache through either command. With a repo
+  argument nothing changes: `status <repo>` already fails, before asking
+  the Hub, when that repo's link does not resolve.
+
 ### Changed
 
 - **The crate now introduces itself by what sets it apart.** The crates.io
