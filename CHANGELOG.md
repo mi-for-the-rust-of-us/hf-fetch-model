@@ -66,8 +66,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MoveReport::{link_target, hashed_files, hashed_bytes, unchecked_files,
   flattened_links, duplicated_copies}` and `StrandedMove::new_link`, all on
   `#[non_exhaustive]` types.
+- **`cache move` and `--relink` say how the new link is written.** On
+  Windows, the preview and the result add a line: the link names the volume
+  (`\\?\Volume{…}\`) and follows the disk under any drive letter, or it holds
+  the drive letter, with the reason (for instance, `mountvol` could not name
+  the volume). Library: `MovePlan::link_fallback` and
+  `MoveReport::link_fallback` carry that reason, and `MovePlan::link_target`
+  is the path the link will hold.
+- **`cache move --relink` migrates a link made before 0.14.0.** Relinking a
+  repo onto the copy its link already leads to rewrites a link that holds the
+  drive letter so that it names the volume. Nothing is copied; the copy is
+  checked as for any relink. A link already in that form is left alone
+  ("nothing to relink").
 
 ### Changed
+
+- **On Windows, a link made by `cache move` or `--relink` names the volume,
+  not the drive letter.** Through 0.13.1 the junction held a path such as
+  `D:\hf\models--…`, so a disk that came back under another letter left it
+  dangling, and an old disk that took the letter back captured it silently
+  (finding 2 of the
+  [2026-12-05 dogfooding note](docs/dogfooding-feedbacks/hf-fm-dogfooding-ssd-migration-dangling-junctions.md)).
+  The junction now holds `\\?\Volume{GUID}\hf\models--…`, from
+  `%SystemRoot%\System32\mountvol.exe`, the volume being found through any
+  folder mount on the way, so the link follows its disk under any letter,
+  or none, and never leads to another disk. The probe made before any copy
+  reads through a link of that form. Where `mountvol` cannot name the
+  volume, the link holds the drive letter as before, and the output says
+  why. Links made before 0.14.0 are not
+  rewritten except by `--relink`. Other platforms are unchanged: a symlink
+  holds the path.
 
 - **The crate now introduces itself by what sets it apart.** The crates.io
   description, the README's opening paragraph and the crate docs' first

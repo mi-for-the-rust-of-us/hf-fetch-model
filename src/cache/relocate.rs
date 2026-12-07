@@ -43,6 +43,7 @@
 //! refused.
 
 mod relink;
+mod volume;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -217,9 +218,18 @@ pub struct MovePlan {
     /// that destination to resume from, or to delete.
     pub stale_staging: Option<PathBuf>,
     /// The path the cache entry's link holds once the plan is applied: the
-    /// destination, for a move away and a relink (new in v0.14.0). `None`
-    /// for a move back, which leaves no link, and for [`MoveKind::Finish`].
+    /// destination, for a move away and a relink (new in v0.14.0). On
+    /// Windows it names the destination's volume rather than its drive
+    /// letter (`\\?\Volume{GUID}\hf-cache\models--org--name`), so the link
+    /// follows the disk to any letter; [`link_fallback`](Self::link_fallback)
+    /// says why when it cannot. `None` for a move back, which leaves no link,
+    /// and for [`MoveKind::Finish`].
     pub link_target: Option<PathBuf>,
+    /// Why [`link_target`](Self::link_target) holds a drive letter, on
+    /// Windows, when the volume's name could not be had from `mountvol`
+    /// (new in v0.14.0). `None` when it names the volume, when no link is
+    /// made, and on every other platform, whose links name a mount point.
+    pub link_fallback: Option<String>,
     /// For a relink, the files of the copy its offline check hashes, each
     /// physical file once: the blobs named by a `SHA256`, and the snapshot
     /// files of the length of one (new in v0.14.0). `0` for a move.
@@ -243,9 +253,21 @@ pub struct MovePlan {
     // For a relink, the links of the old target that are files of the
     // length they resolve to in the copy.
     flattened_links: usize,
+    // The destination's volume, through which every link to it is written;
+    // `None` where links hold a path as it is.
+    volume: Option<volume::VolumeMap>,
 }
 
 impl MovePlan {
+    /// `path`, on the destination's volume, as a link to it is written:
+    /// through the volume's own root when the plan has one.
+    fn link_path(&self, path: &Path) -> PathBuf {
+        self.volume
+            .as_ref()
+            // BORROW: explicit .to_path_buf() for owned PathBuf
+            .map_or_else(|| path.to_path_buf(), |volume| volume.apply(path))
+    }
+
     /// Bytes [`apply_move`] still has to copy: [`bytes`](Self::bytes) less
     /// [`bytes_staged`](Self::bytes_staged), and `0` for a relink, which
     /// copies nothing.
@@ -320,8 +342,14 @@ pub struct MoveReport {
     /// link resolved; `None` when it did not.
     pub original: Option<MoveOriginal>,
     /// The path the cache entry's link now holds, when one was made: by a
-    /// move away or a relink (new in v0.14.0).
+    /// move away or a relink (new in v0.14.0). See
+    /// [`MovePlan::link_target`].
     pub link_target: Option<PathBuf>,
+    /// Why the new link holds a drive letter rather than naming its volume,
+    /// on Windows (new in v0.14.0). From the plan made as the move ran,
+    /// which may differ from the one previewed. See
+    /// [`MovePlan::link_fallback`].
+    pub link_fallback: Option<String>,
     /// For a relink, the files its offline check hashed, each physical file
     /// once (new in v0.14.0).
     pub hashed_files: usize,
@@ -713,6 +741,8 @@ where
     check_swapped(&fresh, &staged)?;
     // BORROW: explicit .clone_from() for owned Option<PathBuf>
     report.link_target.clone_from(&fresh.link_target);
+    // BORROW: explicit .clone_from() for owned Option<String>
+    report.link_fallback.clone_from(&fresh.link_fallback);
     report.original = Some(settle_aside(&fresh, keep_original, &mut on_event));
     // The move directories, once empty; one holding a kept original stays.
     for move_dir in [fresh.staging.parent(), fresh.aside.parent()]
@@ -1038,9 +1068,21 @@ fn plan_in(
             .map_or_else(|| cache_dir.to_path_buf(), Path::to_path_buf)
     };
     let staging = move_dir_child(&staging_parent, &folder, STAGING_SUFFIX);
-    // BORROW: explicit .clone() for owned PathBuf
-    let link_target = matches!(kind, MoveKind::Relocate | MoveKind::MoveAgain { .. })
-        .then(|| destination.clone());
+    // A move away leaves a link, which names the destination's volume where
+    // it can.
+    let links = matches!(kind, MoveKind::Relocate | MoveKind::MoveAgain { .. });
+    let (volume, link_fallback) = if links {
+        volume::resolve(&destination)
+    } else {
+        (None, None)
+    };
+    let link_target = links.then(|| {
+        volume.as_ref().map_or_else(
+            // BORROW: explicit .clone() for owned PathBuf
+            || destination.clone(),
+            |volume| volume.apply(&destination),
+        )
+    });
 
     let mut plan = MovePlan {
         repo_type,
@@ -1063,6 +1105,7 @@ fn plan_in(
         recovery,
         stale_staging: None,
         link_target,
+        link_fallback,
         files_to_hash: 0,
         bytes_to_hash: 0,
         unchecked_files: 0,
@@ -1072,6 +1115,7 @@ fn plan_in(
         requested_dir: dir.map(Path::to_path_buf),
         entries: Vec::new(),
         flattened_links: 0,
+        volume,
     };
     plan.stale_staging = interrupted_staging.filter(|staging| !same_dir(staging, &plan.staging));
     if plan.kind == MoveKind::Finish {
@@ -1564,7 +1608,8 @@ fn probe_link(plan: &MovePlan) -> Result<(), FetchError> {
     }
     let marker = plan.staging.join(PROBE_FILE);
     std::fs::write(&marker, b"").map_err(|e| io(&marker, e))?;
-    let linked = create_dir_link(&plan.staging, &probe);
+    // Written as the swap will write the real link, through the volume.
+    let linked = create_dir_link(&plan.link_path(&plan.staging), &probe);
     let followed = linked.is_ok() && probe.join(PROBE_FILE).is_file();
     let removed = if linked.is_ok() {
         remove_dir_link(&probe)
@@ -1877,7 +1922,7 @@ fn swap(plan: &MovePlan) -> Result<(), FetchError> {
     let swapped = if matches!(plan.kind, MoveKind::Back { .. }) {
         std::fs::rename(&plan.staging, &plan.entry).map_err(|e| io(&plan.entry, e))
     } else {
-        create_dir_link(&plan.destination, &plan.entry)
+        create_dir_link(&plan.link_path(&plan.destination), &plan.entry)
             .map_err(|e| io(&plan.entry, e))
             .and_then(|()| {
                 std::fs::rename(&plan.staging, &plan.destination).map_err(|e| {
@@ -2868,6 +2913,45 @@ mod tests {
         create_dir_link(&target, &link).unwrap();
 
         assert_eq!(link_destination(&link), Some(target));
+    }
+
+    /// A move writes a junction that names the destination's volume, not
+    /// its drive letter, and the link reads as the destination (new in
+    /// v0.14.0).
+    #[cfg(windows)]
+    #[test]
+    fn a_move_writes_a_link_that_names_the_volume() {
+        let f = fixture();
+        let before = contents(&f.repo);
+        let p = plan(&f, &f.dest).unwrap();
+        if let Some(reason) = &p.link_fallback {
+            eprintln!("skipped: no volume name here ({reason})");
+            return;
+        }
+        // BORROW: explicit .clone() for owned PathBuf, the plan is applied below
+        let target = p.link_target.clone().expect("a move away links");
+        assert!(
+            // BORROW: explicit .to_string_lossy() for Path → str conversion
+            target.to_string_lossy().starts_with(r"\\?\Volume{"),
+            "{}",
+            target.display()
+        );
+        let report = apply_move(&p, false).unwrap();
+        assert_eq!(report.link_target.as_ref(), Some(&target));
+        assert_eq!(report.link_fallback, None);
+        assert_eq!(
+            std::fs::read_link(&f.repo).unwrap(),
+            target,
+            "the junction holds the volume path"
+        );
+        assert!(
+            same_dir(
+                &super::super::relocated_target(&f.repo).unwrap(),
+                &p.destination
+            ),
+            "and is read by its drive letter"
+        );
+        assert_eq!(contents(&f.repo), before);
     }
 
     #[test]

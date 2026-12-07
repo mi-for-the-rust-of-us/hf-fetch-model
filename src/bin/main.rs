@@ -6640,6 +6640,7 @@ fn print_move_preview(plan: &cache::MovePlan, keep_original: bool) {
     );
     println!("    from  {}", plan.source.display());
     println!("    to    {}", plan.destination.display());
+    print_link_form(plan.link_target.as_deref(), plan.link_fallback.as_deref());
     if plan.creates_parent
         && let Some(parent) = plan.destination.parent()
     {
@@ -6830,6 +6831,10 @@ fn run_cache_move(repo_arg: &str, dir: Option<&Path>, flags: MoveFlags) -> Resul
                 plan.entry.display(),
                 plan.destination.display()
             );
+            print_link_form(
+                report.link_target.as_deref(),
+                report.link_fallback.as_deref(),
+            );
         }
     }
     print_move_original(report.original.as_ref());
@@ -6847,6 +6852,30 @@ fn run_cache_move(repo_arg: &str, dir: Option<&Path>, flags: MoveFlags) -> Resul
         );
     }
     Ok(())
+}
+
+/// Prints how a new link is written (new in v0.14.0), from its `target` and
+/// the `fallback` reason: naming the volume, so it follows the disk under any
+/// drive letter, or holding the drive letter, with the reason. Nothing when
+/// no link is made, or where links hold a path (every platform but Windows).
+fn print_link_form(target: Option<&Path>, fallback: Option<&str>) {
+    match (target, fallback) {
+        (Some(_), Some(reason)) => println!(
+            "  The link holds the drive letter, as links did before v0.14.0 ({reason}); \
+             if the disk changes letter, give it this one back."
+        ),
+        (Some(target), None) => {
+            if let Some(std::path::Component::Prefix(volume)) = target.components().next()
+                && cache::relocated_volume_connected(target).is_some()
+            {
+                println!(
+                    "  The link names the volume, {}\\, so it follows the disk under any drive letter.",
+                    Path::new(volume.as_os_str()).display()
+                );
+            }
+        }
+        (None, _) => {}
+    }
 }
 
 /// Prints the `cache move --relink` preview for `plan`: the old target and
@@ -6880,19 +6909,21 @@ fn print_relink_preview(plan: &cache::MovePlan) {
         plan.files,
         pluralize(plan.files, "file", "files")
     );
-    let state = if *from_resolves {
-        "resolves, and the copy matches it file for file"
+    if *from_resolves && from == &plan.destination {
+        println!(
+            "    at    {}  (the link already leads there; only how it is written changes)",
+            plan.destination.display()
+        );
     } else {
-        "does not resolve"
-    };
-    println!("    from  {}  ({state})", from.display());
-    println!(
-        "    to    {}",
-        plan.link_target
-            .as_deref()
-            .unwrap_or(&plan.destination)
-            .display()
-    );
+        let state = if *from_resolves {
+            "resolves, and the copy matches it file for file"
+        } else {
+            "does not resolve"
+        };
+        println!("    from  {}  ({state})", from.display());
+        println!("    to    {}", plan.destination.display());
+    }
+    print_link_form(plan.link_target.as_deref(), plan.link_fallback.as_deref());
     let unchecked = if plan.unchecked_files > 0 {
         format!(
             "; {} {} no SHA-256 name can check",
@@ -6988,6 +7019,10 @@ fn run_cache_relink(repo_arg: &str, dir: &Path, flags: MoveFlags) -> Result<(), 
         "  Relinked: {} now links to {}.",
         plan.entry.display(),
         target.display()
+    );
+    print_link_form(
+        report.link_target.as_deref(),
+        report.link_fallback.as_deref(),
     );
     if let Some(cache::MoveOriginal::Kept { path }) = &report.original {
         println!(

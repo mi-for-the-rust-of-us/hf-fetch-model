@@ -7189,6 +7189,27 @@ fn cache_move_relink_conflicts_with_back_and_keep_original() {
 /// by an outside tool, and the first disk gone.
 #[test]
 fn cache_move_relink_adopts_a_copy_after_the_disk_changed() {
+    /// On Windows, `stdout` says how the new link is written: naming the
+    /// volume, or holding the drive letter with the reason. Elsewhere a link
+    /// holds a path and nothing is said.
+    fn assert_link_form(stdout: &str) {
+        let form = stdout.lines().find(|l| l.starts_with("  The link "));
+        if cfg!(windows) {
+            let form = form.unwrap_or_else(|| panic!("no link form line in:\n{stdout}"));
+            assert!(
+                (form.starts_with("  The link names the volume, \\\\?\\Volume{")
+                    && form.ends_with("}\\, so it follows the disk under any drive letter."))
+                    || (form.starts_with(
+                        "  The link holds the drive letter, as links did before v0.14.0 ("
+                    ) && form
+                        .ends_with("); if the disk changes letter, give it this one back.")),
+                "{form}"
+            );
+        } else {
+            assert_eq!(form, None, "{stdout}");
+        }
+    }
+
     let dir = temp_hf_home();
     stage_blob_and_copy(
         dir.path(),
@@ -7267,6 +7288,7 @@ fn cache_move_relink_adopts_a_copy_after_the_disk_changed() {
         )),
         "{stdout}"
     );
+    assert_link_form(&stdout);
     assert!(
         std::fs::metadata(&entry).is_err(),
         "the dry run leaves the link dangling"
@@ -7300,6 +7322,7 @@ fn cache_move_relink_adopts_a_copy_after_the_disk_changed() {
         "an outside copy flattens hard links, got:\n{stdout}"
     );
     assert!(stdout.contains("  Relinked: "), "{stdout}");
+    assert_link_form(&stdout);
     assert!(!stdout.contains("Not checked"), "{stdout}");
     let through_link = entry
         .join("snapshots")
@@ -7406,7 +7429,15 @@ fn du_warns_about_a_relink_cut_short_and_the_next_relink_finishes_it() {
         .arg(dir.path().join("elsewhere"))
         .args(["--relink", "--yes"]));
     assert!(success, "the relink finishes it: {stderr}");
-    assert!(stdout.contains("which is the whole relink"), "{stdout}");
+    // `mklink /J` wrote the new link with the drive letter, so on Windows the
+    // relink also makes it name the volume (unless `mountvol` names none);
+    // elsewhere finishing is all.
+    let whole = stdout.contains("it is renamed into place, which is the whole relink.");
+    let first = stdout.contains("it is renamed into place first.");
+    assert!(
+        if cfg!(windows) { whole || first } else { whole },
+        "{stdout}"
+    );
     assert!(
         stdout.contains("  Recovered: renamed into place the new link an interrupted relink left."),
         "{stdout}"

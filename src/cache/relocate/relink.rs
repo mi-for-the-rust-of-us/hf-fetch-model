@@ -54,7 +54,8 @@ use crate::error::FetchError;
 /// outside the cache.
 /// Returns [`FetchError::InvalidArgument`] if the repo is not cached, if its
 /// cache entry is a directory and not a link, or if it already links to the
-/// copy.
+/// copy in the form a new link would take (on Windows, a link that holds the
+/// drive letter where it could name the volume is migrated instead).
 /// Returns [`FetchError::InvalidArgument`] if an interrupted move of the repo
 /// is pending, or if something other than an interrupted relink's new link
 /// is at `<cache>/.hf-fm-move/<folder>.relink`.
@@ -134,7 +135,18 @@ pub(super) fn relink_in(
     };
 
     let copy = resolve_copy(&dir.join(&folder), &folder, cache_dir, &address)?;
-    let finish = from_resolves && same_dir(&from, &copy);
+    let (volume, link_fallback) = super::volume::resolve(&copy);
+    let link_target = volume.as_ref().map_or_else(
+        // BORROW: explicit .clone() for owned PathBuf
+        || copy.clone(),
+        |volume| volume.apply(&copy),
+    );
+    // A link already to the copy is left alone, unless it holds the drive
+    // letter where it could name the volume: relinking it onto its own
+    // target migrates it. Without a volume name, nothing would change.
+    let finish = from_resolves
+        && same_dir(&from, &copy)
+        && (link_fallback.is_some() || holds(current, &link_target));
     if finish && recovery.is_none() {
         return Err(FetchError::InvalidArgument(format!(
             "{address} already links to {} (nothing to relink)",
@@ -178,7 +190,8 @@ pub(super) fn relink_in(
         same_volume: false,
         recovery,
         stale_staging: None,
-        link_target: (!finish).then_some(copy),
+        link_target: (!finish).then_some(link_target),
+        link_fallback: if finish { None } else { link_fallback },
         files_to_hash: 0,
         bytes_to_hash: 0,
         unchecked_files: 0,
@@ -189,6 +202,7 @@ pub(super) fn relink_in(
         requested_dir: Some(dir.to_path_buf()),
         entries: Vec::new(),
         flattened_links: 0,
+        volume,
     };
     if finish {
         return Ok(plan);
@@ -620,8 +634,11 @@ where
     swap_link(&fresh, target, &relink)?;
     // BORROW: explicit .to_path_buf() for owned PathBuf
     report.link_target = Some(target.to_path_buf());
+    // BORROW: explicit .clone_from() for owned Option<String>
+    report.link_fallback.clone_from(&fresh.link_fallback);
     report.flattened_links = fresh.flattened_links;
-    if *from_resolves {
+    // The old target, unless the relink only changed the link's form.
+    if *from_resolves && !same_dir(from, &fresh.destination) {
         report.original = Some(MoveOriginal::Kept {
             // BORROW: explicit .clone() for owned PathBuf
             path: from.clone(),
@@ -829,6 +846,17 @@ pub(super) fn clear_stale_relink(entry: &Path, relink: &Path) -> Result<(), Fetc
     })
 }
 
+/// Whether the link at `link` holds `target` as it is written, so relinking
+/// it would change nothing. Only Windows compares: there a link to the same
+/// directory can hold its drive letter or name its volume. Elsewhere only the
+/// directory a link leads to matters, so any link to it counts.
+fn holds(link: &Path, target: &Path) -> bool {
+    !cfg!(windows)
+        || std::fs::read_link(link)
+            .map(strip_verbatim_prefix)
+            .is_ok_and(|held| held == target)
+}
+
 /// Whether the name `relink` is free for a relink's new link: nothing is
 /// there, or only what an interrupted relink leaves (a link, or an empty
 /// directory).
@@ -923,9 +951,11 @@ mod tests {
     /// no entry, and the new link to `<new_dir>/<folder>`, already checked.
     /// Returns the new link.
     fn cut_short_relink(f: &Fixture, new_dir: &Path) -> PathBuf {
+        // The link as a relink writes it: through the volume, on Windows.
+        let target = relink(f, new_dir).unwrap().link_target.unwrap();
         let new_link = move_dir_child(&f.cache, FOLDER, RELINK_SUFFIX);
         std::fs::create_dir_all(new_link.parent().unwrap()).unwrap();
-        create_dir_link(&new_dir.join(FOLDER), &new_link).unwrap();
+        create_dir_link(&target, &new_link).unwrap();
         remove_dir_link(&f.repo).unwrap();
         new_link
     }
@@ -935,12 +965,14 @@ mod tests {
         let f = fixture();
         let before = contents(&f.repo);
         let (old, new_dir) = moved_and_copied(&f);
+        // What the link holds: on Windows the volume, not the letter.
+        let held = link_destination(&f.repo).unwrap();
         let away = take_away(&old);
         let away_contents = contents(&away);
 
         let p = relink(&f, &new_dir).unwrap();
         assert!(
-            matches!(&p.kind, MoveKind::Relink { from, from_resolves: false } if from == &old),
+            matches!(&p.kind, MoveKind::Relink { from, from_resolves: false } if from == &held),
             "{:?}",
             p.kind
         );
@@ -1028,6 +1060,47 @@ mod tests {
         assert!(links_to(&f, &new_dir));
     }
 
+    /// A link a v0.13 move wrote holds the drive letter; relinking it onto
+    /// the directory it already leads to makes it name the volume, copying
+    /// and deleting nothing.
+    #[cfg(windows)]
+    #[test]
+    fn relinking_a_lettered_link_onto_its_own_target_names_the_volume() {
+        let f = fixture();
+        let before = contents(&f.repo);
+        let p = plan(&f, &f.dest).unwrap();
+        let _ = apply_move(&p, false).unwrap();
+        remove_dir_link(&f.repo).unwrap();
+        create_dir_link(&p.destination, &f.repo).unwrap();
+
+        let relink_plan = relink(&f, &f.dest).unwrap();
+        if let Some(reason) = &relink_plan.link_fallback {
+            eprintln!("skipped: no volume name here ({reason})");
+            return;
+        }
+        assert!(
+            matches!(&relink_plan.kind, MoveKind::Relink { from, from_resolves: true } if same_dir(from, &p.destination)),
+            "{:?}",
+            relink_plan.kind
+        );
+        let report = apply_move(&relink_plan, false).unwrap();
+        assert_eq!(report.original, None, "no old target: the same directory");
+        assert_eq!(report.copied_files, 0);
+        assert!(
+            // BORROW: explicit .to_string_lossy() for Path → str conversion
+            std::fs::read_link(&f.repo)
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(r"\\?\Volume{"),
+            "the link names the volume now"
+        );
+        assert!(links_to(&f, &f.dest));
+        assert_eq!(contents(&f.repo), before);
+
+        let err = relink(&f, &f.dest).unwrap_err();
+        assert!(err.to_string().contains("already links"), "{err}");
+    }
+
     #[test]
     fn a_relink_refuses_what_it_cannot_adopt() {
         let f = fixture();
@@ -1074,6 +1147,7 @@ mod tests {
     fn a_blob_that_does_not_match_its_name_is_refused_and_nothing_changes() {
         let f = fixture();
         let (old, new_dir) = moved_and_copied(&f);
+        let held = link_destination(&f.repo).unwrap();
         let _away = take_away(&old);
         let copied_blob = blobs_dir(&new_dir.join(FOLDER)).join(f.blob.file_name().unwrap());
         let mut bytes = f.content.clone();
@@ -1087,7 +1161,7 @@ mod tests {
         assert!(err.contains("blobs"), "{err}");
         assert_eq!(
             link_destination(&f.repo),
-            Some(old),
+            Some(held),
             "the entry still names the old target"
         );
         assert!(!f.cache.join(MOVE_DIR_NAME).exists());
@@ -1097,6 +1171,7 @@ mod tests {
     fn a_snapshot_file_that_matches_no_blob_of_its_length_is_refused() {
         let f = fixture();
         let (old, new_dir) = moved_and_copied(&f);
+        let held = link_destination(&f.repo).unwrap();
         let _away = take_away(&old);
         let copied = pointer_path(&new_dir.join(FOLDER), "c0ffee", "model.bin");
         let mut bytes = f.content.clone();
@@ -1108,7 +1183,11 @@ mod tests {
             .to_string();
         assert!(err.contains("holds 1 file(s)"), "{err}");
         assert!(err.contains("model.bin"), "{err}");
-        assert!(relocated_target(&f.repo).is_some_and(|t| t == old));
+        assert_eq!(
+            link_destination(&f.repo),
+            Some(held),
+            "the entry still names the old target"
+        );
     }
 
     #[test]
