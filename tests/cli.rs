@@ -5914,7 +5914,8 @@ fn cache_delete_with_target_on_a_dangling_link_points_at_the_flagless_form() {
 /// does not resolve, asserted whole so a lost line continuation shows.
 const ONE_TARGET_MISSING_FOOTER: &str = "  TARGET MISSING = 1 repo is behind a link that does \
     not resolve, so its bytes are not counted above. Reconnect the disk under the same drive \
-    letter or mount point; `hf-fm cache delete <N>` removes only the link.";
+    letter or mount point; `hf-fm cache move <N> <DIR> --relink` points the link at a copy made \
+    elsewhere, and `hf-fm cache delete <N>` removes only the link.";
 
 /// With the disk behind a relocated repo gone, `du` lists the repo last and
 /// says why it reads as empty, instead of dropping it (it listed 71 repos of
@@ -7007,8 +7008,9 @@ fn a_link_to_a_volume_that_is_not_connected_says_so() {
         stdout.lines().any(|l| l
             == "  TARGET MISSING = 1 repo is behind a link that does not resolve, so its \
                 bytes are not counted above. Reconnect the disk, under any drive letter, \
-                since the link names the volume and not its letter; `hf-fm cache delete \
-                <N>` removes only the link."),
+                since the link names the volume and not its letter; `hf-fm cache move <N> \
+                <DIR> --relink` points the link at a copy made elsewhere, and `hf-fm cache \
+                delete <N>` removes only the link."),
         "the footer asks for the disk, not its letter, got:\n{stdout}"
     );
 
@@ -7248,8 +7250,33 @@ fn cache_move_relink_adopts_a_copy_after_the_disk_changed() {
             .args([command, "--strict"]));
         assert!(!success, "{command} --strict fails on the dangling link");
     }
-
+    // The disk is still there, only the directory is gone: a link that names
+    // the volume can tell, and either form points to `--relink`.
+    let (stdout, _stderr, _success) = run(hf_fm().env("HF_HOME", dir.path()).arg("du"));
+    let footer = stdout
+        .lines()
+        .find(|l| l.starts_with("  TARGET MISSING = "))
+        .unwrap_or_else(|| panic!("no footer in:\n{stdout}"));
     let entry = dir.path().join("hub").join("models--test-org--moved");
+    let by_volume = std::fs::read_link(&entry).is_ok_and(|held| {
+        // BORROW: explicit .to_string_lossy() for Path → str conversion
+        held.to_string_lossy().starts_with(r"\\?\Volume{")
+    });
+    let advice = if by_volume {
+        "Its volume is connected, so the directory was deleted, renamed or moved on it"
+    } else {
+        "Reconnect the disk under the same drive letter or mount point"
+    };
+    assert_eq!(
+        footer,
+        format!(
+            "  TARGET MISSING = 1 repo is behind a link that does not resolve, so its bytes \
+             are not counted above. {advice}; `hf-fm cache move <N> <DIR> --relink` points \
+             the link at a copy made elsewhere, and `hf-fm cache delete <N>` removes only \
+             the link."
+        )
+    );
+
     let (stdout, stderr, success) = run(hf_fm()
         .env("HF_HOME", dir.path())
         .args(["cache", "move", "test-org/moved"])

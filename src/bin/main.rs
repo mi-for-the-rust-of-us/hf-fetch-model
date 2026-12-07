@@ -4081,13 +4081,6 @@ fn target_missing(summary: &cache::CachedModelSummary, cache_dir: &Path) -> bool
         ))
 }
 
-/// Whether a relocated repo's link names its target's volume
-/// (`\\?\Volume{…}\…`, written by `cache move` from v0.14.0 on) rather than a
-/// drive letter.
-fn names_volume(relocated_to: Option<&Path>) -> bool {
-    relocated_to.is_some_and(|target| cache::relocated_volume_connected(target).is_some())
-}
-
 /// Why a link that does not resolve cannot be followed, as a clause for the
 /// messages that name one.
 ///
@@ -4109,31 +4102,75 @@ fn dangling_reason(target: &Path) -> &'static str {
 /// when there are any: how many, that their bytes are not in the total, and
 /// what to do about it.
 ///
-/// `missing` counts them all, `by_volume` those whose link names a volume
-/// rather than a drive letter (v0.14.0): such a disk is found again under any
-/// letter, while a drive-letter link needs the same letter back.
-fn print_target_missing_footer(missing: usize, by_volume: usize) {
+/// `dangling` holds the target of each such link. A link that names a volume
+/// (v0.14.0) tells an unplugged disk, found again under any letter, from a
+/// directory gone from a connected one; a drive-letter link tells neither,
+/// and needs the same letter back. Either way, `cache move --relink` points
+/// the link at a copy made by other means (v0.14.0).
+fn print_target_missing_footer(dangling: &[Option<&Path>]) {
+    let missing = dangling.len();
     if missing == 0 {
         return;
     }
-    let (count, are, links) = if missing == 1 {
-        (String::from("1 repo"), "is", "a link that does")
-    } else {
-        (format!("{missing} repos"), "are", "links that do")
-    };
-    let advice = if by_volume == 0 {
-        "Reconnect the disk under the same drive letter or mount point"
-    } else if by_volume == missing {
-        "Reconnect the disk, under any drive letter, since the link names the volume \
-         and not its letter"
-    } else {
-        "Reconnect each disk: under the same drive letter or mount point for a link \
-         that names a letter, under any letter for one that names its volume"
-    };
+    let (mut lettered, mut unplugged, mut emptied) = (0_usize, 0_usize, 0_usize);
+    // EXPLICIT: tallies each link by what its target tells of its volume
+    for target in dangling {
+        match target.and_then(cache::relocated_volume_connected) {
+            None => lettered += 1,
+            Some(false) => unplugged += 1,
+            Some(true) => emptied += 1,
+        }
+    }
+    let one = missing == 1;
+    let mut advice: Vec<String> = Vec::new();
+    match (lettered > 0, unplugged > 0) {
+        (true, false) => {
+            advice.push(String::from(
+                "Reconnect the disk under the same drive letter or mount point",
+            ));
+        }
+        (false, true) => advice.push(String::from(
+            "Reconnect the disk, under any drive letter, since the link names the volume \
+             and not its letter",
+        )),
+        (true, true) => advice.push(String::from(
+            "Reconnect each disk: under the same drive letter or mount point for a link \
+             that names a letter, under any letter for one that names its volume",
+        )),
+        // EXPLICIT: every link names a connected volume, said below
+        (false, false) => {}
+    }
+    if emptied == missing {
+        advice.push(String::from(if one {
+            "Its volume is connected, so the directory was deleted, renamed or moved on it"
+        } else {
+            "Their volumes are connected, so the directories were deleted, renamed or \
+             moved on them"
+        }));
+    } else if emptied > 0 {
+        advice.push(format!(
+            "{emptied} {} a connected volume that no longer holds the directory (deleted, \
+             renamed or moved)",
+            pluralize(emptied, "link names", "links name")
+        ));
+    }
     println!(
-        "  TARGET MISSING = {count} {are} behind {links} not resolve, so {} bytes are \
-         not counted above. {advice}; `hf-fm cache delete <N>` removes only the link.",
-        if missing == 1 { "its" } else { "their" }
+        "  TARGET MISSING = {} behind {} not resolve, so {} bytes are not counted above. \
+         {}; `hf-fm cache move <N> <DIR> --relink` points {} at a copy made elsewhere, \
+         and `hf-fm cache delete <N>` removes only the link.",
+        if one {
+            String::from("1 repo is")
+        } else {
+            format!("{missing} repos are")
+        },
+        if one {
+            "a link that does"
+        } else {
+            "links that do"
+        },
+        if one { "its" } else { "their" },
+        advice.join("; "),
+        if one { "the link" } else { "a link" },
     );
 }
 
@@ -4316,11 +4353,12 @@ fn run_du(
         .map(|s| target_missing(s, &cache_dir))
         .collect();
     let missing_count = missing.iter().filter(|&&m| m).count();
-    let missing_by_volume = summaries
+    let dangling: Vec<Option<&Path>> = summaries
         .iter()
         .zip(&missing)
-        .filter(|&(s, &m)| m && names_volume(s.relocated_to.as_deref()))
-        .count();
+        .filter(|&(_, &m)| m)
+        .map(|(s, _)| s.relocated_to.as_deref())
+        .collect();
     let store = cache::shared_store_size()?;
     let verification = if verify {
         // BORROW: explicit .as_str() instead of Deref coercion
@@ -4520,7 +4558,7 @@ fn run_du(
     if summaries.iter().any(|s| s.relocated_to.is_some()) {
         println!("  \u{2192} = relocated: the repo's directory is a link to where its bytes are");
     }
-    print_target_missing_footer(missing_count, missing_by_volume);
+    print_target_missing_footer(&dangling);
     if any_quant_alternatives {
         println!(
             "  Note: a size range means that repo's cached `.gguf` files are \
@@ -5658,11 +5696,11 @@ fn run_du_tree(age: bool, json: bool, strict: bool) -> Result<(), FetchError> {
         println!("  \u{2192} = relocated: the repo's directory is a link to where its bytes are");
     }
     print_target_missing_footer(
-        missing_count,
-        repos
+        &repos
             .iter()
-            .filter(|r| r.target_missing && names_volume(r.relocated_to.as_deref()))
-            .count(),
+            .filter(|r| r.target_missing)
+            .map(|r| r.relocated_to.as_deref())
+            .collect::<Vec<_>>(),
     );
     if any_quant_alternatives {
         println!(

@@ -47,7 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where the old target is left: a relink deletes nothing. It conflicts with
   `--back` and `--keep-original`. `du` tells a relink cut short (its new
   link left in `.hf-fm-move/`, holding no bytes) from a move cut short, and
-  `du --json` marks it `"new_link": true` in `stranded_moves`.
+  `du --json` marks it `"new_link": true` in `stranded_moves`. `du`'s
+  `TARGET MISSING` footer now names `hf-fm cache move <N> <DIR> --relink`
+  beside `cache delete`.
 - **Library: relink a repo to a copy already in place, `cache::plan_relink`.**
   For a repo behind a link, live or dangling, whose bytes were copied by
   hand (robocopy, Explorer, `cp`) to `<DIR>/<folder>`, `plan_relink` plans
@@ -151,11 +153,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still adds no cell, so an unplugged disk does not show up as `0 B`. When
   such a link does not resolve, `du <repo>` and the errors of `cache path`,
   `cache verify` and `status <repo>` say whether the volume is not
-  connected or the directory is missing from it, and `du`'s footer asks for
-  the disk under any drive letter. A new library function,
-  `cache::relocated_volume_connected`, tells the two apart. Every message
-  about a drive-letter link reads as in 0.13.1: there, a letter that is
-  back may belong to another disk, so nothing more can be said.
+  connected or the directory is missing from it, and so does `du`'s
+  footer, which asks for the disk under any drive letter or says that the
+  directory is gone from a volume that is connected. A new library
+  function, `cache::relocated_volume_connected`, tells the two apart. Every
+  message about a drive-letter link says what it said in 0.13.1 (the footer
+  only gains the `--relink` pointer): there, a letter that is back may
+  belong to another disk, so nothing more can be said.
 
 ## [0.13.1] — `du` names the links that do not resolve
 
