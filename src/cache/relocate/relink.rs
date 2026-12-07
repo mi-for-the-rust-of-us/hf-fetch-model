@@ -222,11 +222,16 @@ pub(super) fn relink_in(
         if let Some(first) = differences.first() {
             return Err(FetchError::InvalidArgument(format!(
                 "the copy at {} differs from {}, where the link of {address} leads now \
-                 ({} difference(s), first: {}; if {} is a stale copy, as when an old disk \
+                 ({} {}, first: {}; if {} is a stale copy, as when an old disk \
                  takes its drive letter back, disconnect or rename it and run again)",
                 plan.source.display(),
                 from.display(),
                 differences.len(),
+                if differences.len() == 1 {
+                    "difference"
+                } else {
+                    "differences"
+                },
                 first.display(),
                 from.display()
             )));

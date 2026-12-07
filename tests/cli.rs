@@ -7241,6 +7241,7 @@ fn cache_move_relink_adopts_a_copy_after_the_disk_changed() {
         .args(["--relink", "--yes"]));
     assert!(!success, "a copy that differs is refused");
     assert!(stderr.contains("stale copy"), "{stderr}");
+    assert!(stderr.contains(" (1 difference, first: "), "{stderr}");
     std::fs::remove_file(&extra).expect("remove the extra file");
 
     std::fs::rename(&old, dir.path().join("away")).expect("the old disk goes away");
