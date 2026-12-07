@@ -4031,10 +4031,38 @@ fn target_missing(summary: &cache::CachedModelSummary, cache_dir: &Path) -> bool
         ))
 }
 
+/// Whether a relocated repo's link names its target's volume
+/// (`\\?\Volume{…}\…`, written by `cache move` from v0.14.0 on) rather than a
+/// drive letter.
+fn names_volume(relocated_to: Option<&Path>) -> bool {
+    relocated_to.is_some_and(|target| cache::relocated_volume_connected(target).is_some())
+}
+
+/// Why a link that does not resolve cannot be followed, as a clause for the
+/// messages that name one.
+///
+/// A link that names a volume says which of its two causes holds (v0.14.0).
+/// A drive-letter link cannot tell them apart, since a disk now at that
+/// letter may not be the one it was moved to.
+fn dangling_reason(target: &Path) -> &'static str {
+    match cache::relocated_volume_connected(target) {
+        Some(false) => "the volume it names is not connected",
+        Some(true) => {
+            "its volume is connected, but the directory is not on it (deleted, renamed \
+             or moved)"
+        }
+        None => "its disk may be unplugged or have another drive letter",
+    }
+}
+
 /// Prints `du`'s footer line for the repos behind links that do not resolve,
 /// when there are any: how many, that their bytes are not in the total, and
 /// what to do about it.
-fn print_target_missing_footer(missing: usize) {
+///
+/// `missing` counts them all, `by_volume` those whose link names a volume
+/// rather than a drive letter (v0.14.0): such a disk is found again under any
+/// letter, while a drive-letter link needs the same letter back.
+fn print_target_missing_footer(missing: usize, by_volume: usize) {
     if missing == 0 {
         return;
     }
@@ -4043,10 +4071,18 @@ fn print_target_missing_footer(missing: usize) {
     } else {
         (format!("{missing} repos"), "are", "links that do")
     };
+    let advice = if by_volume == 0 {
+        "Reconnect the disk under the same drive letter or mount point"
+    } else if by_volume == missing {
+        "Reconnect the disk, under any drive letter, since the link names the volume \
+         and not its letter"
+    } else {
+        "Reconnect each disk: under the same drive letter or mount point for a link \
+         that names a letter, under any letter for one that names its volume"
+    };
     println!(
         "  TARGET MISSING = {count} {are} behind {links} not resolve, so {} bytes are \
-         not counted above. Reconnect the disk under the same drive letter or mount \
-         point; `hf-fm cache delete <N>` removes only the link.",
+         not counted above. {advice}; `hf-fm cache delete <N>` removes only the link.",
         if missing == 1 { "its" } else { "their" }
     );
 }
@@ -4079,17 +4115,13 @@ fn print_relocation(address: &str, relocated_to: Option<&Path>, target_missing: 
     if target_missing {
         println!(
             "  Relocated: {address} is a link to {}, which does not resolve \
-             (TARGET MISSING): its disk may be unplugged or have another drive \
-             letter, so none of its files can be read\n",
-            target.display()
+             (TARGET MISSING): {}, so none of its files can be read\n",
+            target.display(),
+            dangling_reason(target)
         );
         return;
     }
-    let volume = target
-        .canonicalize()
-        .ok()
-        .and_then(|t| cache::volume_label(&t))
-        .map_or_else(String::new, |v| format!(" (volume {v})"));
+    let volume = target_volume(target).map_or_else(String::new, |v| format!(" (volume {v})"));
     println!(
         "  Relocated: {address} is a link to {}{volume}\n",
         target.display()
@@ -4115,8 +4147,7 @@ fn volume_totals<'a>(
     // EXPLICIT: accumulates each volume's running total
     for (total, shared, relocated_to) in repos {
         let volume = relocated_to
-            .and_then(|target| target.canonicalize().ok())
-            .and_then(|target| cache::volume_label(&target))
+            .and_then(target_volume)
             // BORROW: explicit .clone() for owned String
             .unwrap_or_else(|| home.clone());
         let slot = by_volume.entry(volume).or_default();
@@ -4128,6 +4159,27 @@ fn volume_totals<'a>(
     let mut totals: Vec<(String, u64)> = by_volume.into_iter().collect();
     totals.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
     Some(totals)
+}
+
+/// The volume label of a relocated repo's `target`, for `du`'s per-volume
+/// totals and drill-down: the drive letter its canonical path names.
+///
+/// A target that exists but has no such path, on a volume with no drive
+/// letter (v0.14.0), is labelled by the volume its link names
+/// (`\\?\Volume{…}`), not counted on the cache's volume. A target that cannot
+/// be reached has no label, so an unplugged disk adds no `0 B` volume.
+fn target_volume(target: &Path) -> Option<String> {
+    volume_of(target, target.canonicalize().ok(), target.exists())
+}
+
+/// [`target_volume`] on what the filesystem said: `canonical`, the target's
+/// canonical path when it has one, and `exists`, whether it can be reached.
+fn volume_of(target: &Path, canonical: Option<PathBuf>, exists: bool) -> Option<String> {
+    match canonical {
+        Some(canonical) => cache::volume_label(&canonical),
+        None if exists => cache::volume_label(target),
+        None => None,
+    }
 }
 
 /// Prints `By volume: C: 640.12 GiB · D: 123.10 GiB` for [`volume_totals`].
@@ -4214,6 +4266,11 @@ fn run_du(
         .map(|s| target_missing(s, &cache_dir))
         .collect();
     let missing_count = missing.iter().filter(|&&m| m).count();
+    let missing_by_volume = summaries
+        .iter()
+        .zip(&missing)
+        .filter(|&(s, &m)| m && names_volume(s.relocated_to.as_deref()))
+        .count();
     let store = cache::shared_store_size()?;
     let verification = if verify {
         // BORROW: explicit .as_str() instead of Deref coercion
@@ -4413,7 +4470,7 @@ fn run_du(
     if summaries.iter().any(|s| s.relocated_to.is_some()) {
         println!("  \u{2192} = relocated: the repo's directory is a link to where its bytes are");
     }
-    print_target_missing_footer(missing_count);
+    print_target_missing_footer(missing_count, missing_by_volume);
     if any_quant_alternatives {
         println!(
             "  Note: a size range means that repo's cached `.gguf` files are \
@@ -5543,7 +5600,13 @@ fn run_du_tree(age: bool, json: bool, strict: bool) -> Result<(), FetchError> {
     if repos.iter().any(|r| r.relocated_to.is_some()) {
         println!("  \u{2192} = relocated: the repo's directory is a link to where its bytes are");
     }
-    print_target_missing_footer(missing_count);
+    print_target_missing_footer(
+        missing_count,
+        repos
+            .iter()
+            .filter(|r| r.target_missing && names_volume(r.relocated_to.as_deref()))
+            .count(),
+    );
     if any_quant_alternatives {
         println!(
             "  Note: a size range means that repo's cached `.gguf` files are \
@@ -6867,9 +6930,9 @@ fn unreadable_repo_error(repo_id: &str, repo_dir: &Path) -> FetchError {
     match cache::relocated_target(repo_dir) {
         Some(target) if cache::relocated_target_missing(repo_dir) => {
             FetchError::InvalidArgument(format!(
-                "{repo_id} is a link that does not resolve (it points to {}; its disk \
-                 may be unplugged or have another drive letter)",
-                target.display()
+                "{repo_id} is a link that does not resolve (it points to {}; {})",
+                target.display(),
+                dangling_reason(&target)
             ))
         }
         _ => FetchError::InvalidArgument(format!("{repo_id} is not cached")),
@@ -13955,6 +14018,54 @@ mod tests {
             volume_totals(linked.iter().copied(), 0, &cache_dir),
             None,
             "a relocated repo on the cache's own volume does not split it"
+        );
+
+        // A target that cannot be reached adds no volume: an unplugged disk
+        // must not grow a `D: 0 B` cell where there was none.
+        let gone = tmp.path().join("gone").join("models--org--name");
+        let dangling = [(0_u64, 0_u64, Some(gone.as_path()))];
+        assert_eq!(
+            volume_totals(dangling.iter().copied(), 0, &cache_dir),
+            None,
+            "a dangling target is not a volume of its own"
+        );
+    }
+
+    #[test]
+    fn volume_of_labels_a_letterless_volume_by_its_name_and_skips_a_missing_one() {
+        let volume = Path::new(r"\\?\Volume{8061e7a2-67ea-4338-9a52-5db11332ee1e}\hf-cache\x");
+        assert_eq!(
+            volume_of(volume, None, false),
+            None,
+            "a target that cannot be reached has no label"
+        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                volume_of(volume, Some(PathBuf::from(r"\\?\D:\hf-cache\x")), true).as_deref(),
+                Some("D:"),
+                "a volume with a letter is labelled by it"
+            );
+            assert_eq!(
+                volume_of(volume, None, true).as_deref(),
+                Some(r"\\?\Volume{8061e7a2-67ea-4338-9a52-5db11332ee1e}"),
+                "a volume with no letter is labelled by the volume its link names"
+            );
+        }
+    }
+
+    #[test]
+    fn dangling_reason_tells_a_volume_link_s_causes_apart() {
+        assert_eq!(
+            dangling_reason(Path::new(
+                r"\\?\Volume{00000000-1111-2222-3333-444444444444}\hf-cache\x"
+            )),
+            "the volume it names is not connected"
+        );
+        assert_eq!(
+            dangling_reason(Path::new(r"D:\hf-cache\x")),
+            "its disk may be unplugged or have another drive letter",
+            "a drive-letter link keeps the wording of v0.13.1"
         );
     }
 

@@ -786,6 +786,37 @@ pub fn volume_label(path: &Path) -> Option<String> {
     }
 }
 
+/// For a link target that names a volume rather than a drive letter
+/// (`\\?\Volume{…}\…`, the form `cache move` writes on Windows from v0.14.0
+/// on), whether that volume is connected (new in v0.14.0).
+///
+/// It tells the two reasons such a link can stop resolving apart: its disk is
+/// not connected (`Some(false)`), or the disk is there and the directory is
+/// not on it, having been deleted, renamed or moved (`Some(true)`). `None`
+/// for any other target, a drive-letter one included: a drive root that
+/// exists may belong to another disk that took the letter, so it says nothing
+/// about the target's own disk.
+#[must_use]
+pub fn relocated_volume_connected(target: &Path) -> Option<bool> {
+    volume_root(target).map(|root| root.exists())
+}
+
+/// The root of the volume a `\\?\Volume{…}\…` path names (`\\?\Volume{…}\`),
+/// or `None` for a path of any other form. Read from the text, so it reads
+/// the same on every platform.
+fn volume_root(path: &Path) -> Option<PathBuf> {
+    // BORROW: explicit .to_string_lossy() for Path → str conversion
+    let text = path.to_string_lossy();
+    let rest = text.strip_prefix(r"\\?\Volume{")?;
+    let close = rest.find('}')?;
+    let after = rest.get(close..)?;
+    if !after.starts_with(r"}\") && after != "}" {
+        return None;
+    }
+    let guid = rest.get(..close)?;
+    Some(PathBuf::from(format!(r"\\?\Volume{{{guid}}}\")))
+}
+
 /// Walks every cached repo whose type is in `repo_types` and summarises it.
 fn summarize_repos(repo_types: &[RepoType]) -> Result<Vec<CachedModelSummary>, FetchError> {
     summarize_repos_in(&hf_cache_dir()?, repo_types)
@@ -3785,6 +3816,46 @@ mod tests {
         assert_eq!(
             strip_verbatim_prefix(PathBuf::from("/data/hub")),
             PathBuf::from("/data/hub")
+        );
+    }
+
+    #[test]
+    fn volume_root_reads_a_volume_path_and_nothing_else() {
+        let guid = "8061e7a2-67ea-4338-9a52-5db11332ee1e";
+        let root = PathBuf::from(format!(r"\\?\Volume{{{guid}}}\"));
+        for path in [
+            format!(r"\\?\Volume{{{guid}}}\hf-cache\models--gpt2"),
+            format!(r"\\?\Volume{{{guid}}}\"),
+            format!(r"\\?\Volume{{{guid}}}"),
+        ] {
+            assert_eq!(volume_root(Path::new(&path)), Some(root.clone()), "{path}");
+        }
+        for path in [
+            r"D:\hf-cache",
+            r"\\?\D:\hf-cache",
+            r"\\?\UNC\server\share",
+            r"Volume{x}\y",
+            r"\\?\Volume{unclosed\y",
+            r"\\?\Volume{x}y",
+            "/data/hub",
+        ] {
+            assert_eq!(volume_root(Path::new(path)), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn relocated_volume_connected_answers_for_a_volume_target_only() {
+        assert_eq!(
+            relocated_volume_connected(Path::new(
+                r"\\?\Volume{00000000-1111-2222-3333-444444444444}\hf-cache\x"
+            )),
+            Some(false),
+            "a volume that is not there"
+        );
+        assert_eq!(
+            relocated_volume_connected(Path::new(r"D:\hf-cache\x")),
+            None,
+            "a drive root says nothing about which disk holds the letter"
         );
     }
 

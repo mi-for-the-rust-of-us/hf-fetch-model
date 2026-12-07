@@ -73,6 +73,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   path should lose was stripped from it too. `cache::relocated_target` now
   returns it whole; a live link still shows its volume's current drive
   letter.
+- **A link that names a volume is counted on that volume, and a dangling
+  one says why.** `du`'s `By volume:` line counted a repo whose link names a
+  volume with no drive letter on the cache's own volume; it now has a cell
+  of its own, labelled `\\?\Volume{GUID}`. A target that cannot be reached
+  still adds no cell, so an unplugged disk does not show up as `0 B`. When
+  such a link does not resolve, `du <repo>` and the errors of `cache path`,
+  `cache verify` and `status <repo>` say whether the volume is not
+  connected or the directory is missing from it, and `du`'s footer asks for
+  the disk under any drive letter. A new library function,
+  `cache::relocated_volume_connected`, tells the two apart. Every message
+  about a drive-letter link reads as in 0.13.1: there, a letter that is
+  back may belong to another disk, so nothing more can be said.
 
 ## [0.13.1] — `du` names the links that do not resolve
 

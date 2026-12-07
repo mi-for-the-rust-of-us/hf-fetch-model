@@ -6966,3 +6966,74 @@ fn cache_move_back_puts_back_an_entry_an_interrupted_move_set_aside() {
     assert!(success, "du should succeed: {stderr}");
     assert!(!stderr.contains("out of the cache"), "{stderr}");
 }
+
+// -----------------------------------------------------------------------
+// v0.14.0: links that name a volume (`\\?\Volume{GUID}\...`)
+// -----------------------------------------------------------------------
+
+/// A link that names a volume which is not connected (a disk unplugged)
+/// prints its target as the absolute path it holds, says that its volume is
+/// not connected, and tells the user that any drive letter will do. The
+/// `junction` crate accepts a volume that does not exist, which stands in for
+/// the unplugged disk.
+#[cfg(windows)]
+#[test]
+fn a_link_to_a_volume_that_is_not_connected_says_so() {
+    let dir = temp_hf_home();
+    let hub = dir.path().join("hub");
+    std::fs::create_dir_all(&hub).expect("create hub");
+    let target =
+        r"\\?\Volume{00000000-1111-2222-3333-444444444444}\hf-cache\models--test-org--absent";
+    junction::create(target, hub.join("models--test-org--absent"))
+        .expect("a junction to a volume that is not there");
+
+    let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).arg("du"));
+    assert!(success, "du still exits 0 without --strict: {stderr}");
+    let marker = format!("\u{2192} {target}  TARGET MISSING");
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.contains("test-org/absent") && l.ends_with(&marker)),
+        "the row names the target whole, got:\n{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|l| l
+            == "  TARGET MISSING = 1 repo is behind a link that does not resolve, so its \
+                bytes are not counted above. Reconnect the disk, under any drive letter, \
+                since the link names the volume and not its letter; `hf-fm cache delete \
+                <N>` removes only the link."),
+        "the footer asks for the disk, not its letter, got:\n{stdout}"
+    );
+
+    let entry = du_json_entry(dir.path(), "test-org/absent", "model");
+    assert_eq!(
+        entry.get("relocated_to").and_then(Value::as_str),
+        Some(target),
+        "--json names it whole too"
+    );
+
+    let (stdout, stderr, success) = run(hf_fm()
+        .env("HF_HOME", dir.path())
+        .args(["du", "test-org/absent"]));
+    assert!(success, "du <repo> should succeed: {stderr}");
+    assert!(
+        stdout.contains(
+            "(TARGET MISSING): the volume it names is not connected, so none of its files \
+             can be read"
+        ),
+        "the drill-down says why, got:\n{stdout}"
+    );
+
+    let (_stdout, stderr, success) =
+        run(hf_fm()
+            .env("HF_HOME", dir.path())
+            .args(["cache", "path", "test-org/absent"]));
+    assert!(!success, "cache path cannot give a path");
+    assert!(
+        stderr.contains(&format!(
+            "test-org/absent is a link that does not resolve (it points to {target}; the \
+             volume it names is not connected)"
+        )),
+        "and says why, got:\n{stderr}"
+    );
+}
