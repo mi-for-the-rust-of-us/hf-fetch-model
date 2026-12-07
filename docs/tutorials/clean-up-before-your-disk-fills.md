@@ -2,7 +2,7 @@
 
 *See what the HuggingFace cache holds, decide what to keep, and reclaim the rest — with a dry-run before anything is deleted.*
 
-*~3,360 words · about 13 min read*
+*~3,390 words · about 14 min read*
 
 <!-- Last updated: 2026-12-07, hf-fm v0.14.0 -->
 
@@ -62,7 +62,12 @@ STYLE CONVENTIONS for editing this tutorial — keep growth consistent.
    D:\hf-fm-e2e-new, and the old folder renamed away; it is not the
    tutorial's gpt2, and the text says so. The v0.13.0 cache move capture is
    left as it was: v0.14.0 adds one line to that preview, quoted in the prose
-   after it, as a test move to this machine's D: printed it.
+   after it, as a test move to this machine's D: printed it. The cache
+   verify block is recaptured from a --release build with the v0.14.0 fix:
+   the same repo, whose .gitattributes and README.md are not cached, now
+   read `not cached` where v0.13.1 printed `no LFS hash` (0 skipped, 26 not
+   cached, where the old block said 3 skipped, 23 not cached); trimmed after
+   its third row, keeping the last.
 3. Safety: every destructive command appears with --dry-run, or with its
    confirmation prompt visible and answered `n`. Never paste an output
    that shows an actual deletion the reader did not see previewed first.
@@ -532,15 +537,16 @@ hf-fm cache verify bartowski/Qwen2.5-0.5B-Instruct-GGUF
 bartowski/Qwen2.5-0.5B-Instruct-GGUF (main @ 41ba88dbac95fed2528c92514c131d73eb5a174b)
 Cache: C:\Users\Eric JACOPIN\.cache\huggingface\hub
 
-  — .gitattributes                         3.1 KiB  no LFS hash
+  ! .gitattributes                         3.1 KiB  not cached
   ✓ Qwen2.5-0.5B-Instruct-IQ2_M.gguf    313.37 MiB  SHA256 OK
   ! Qwen2.5-0.5B-Instruct-IQ3_M.gguf    326.87 MiB  not cached
   …
+  ! README.md                              8.7 KiB  not cached
 
-27 files: 1 SHA256 OK, 0 mismatch, 3 skipped, 23 not cached
+27 files: 1 SHA256 OK, 0 mismatch, 0 skipped, 26 not cached
 ```
 
-Read the legend, not the row count: `✓` is a re-hashed match, `✗ SHA256 MISMATCH` is real corruption (delete the repo and re-download; `verify` also exits non-zero), `—` marks small non-LFS files that have no upstream hash to check, and `!` `not cached` means never downloaded (it read `MISSING` until v0.13.1), which is entirely normal in a quant repo like this one, where you fetched one variant out of 27 files. The one number that should always be 0 is `mismatch`.
+Read the legend, not the row count: `✓` is a re-hashed match, `✗ SHA256 MISMATCH` is real corruption (delete the repo and re-download; `verify` also exits non-zero), `—` `no LFS hash` marks a cached small non-LFS file, which has no upstream hash to check (none is cached here), and `!` `not cached` means never downloaded, whatever the file (it read `MISSING` until v0.13.1, and until v0.14.0 a small file never downloaded read `no LFS hash` instead), which is entirely normal in a quant repo like this one, where you fetched one variant out of 27 files. The one number that should always be 0 is `mismatch`.
 
 ## Scripting: `cache path`
 

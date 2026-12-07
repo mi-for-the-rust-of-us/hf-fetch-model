@@ -708,8 +708,8 @@ hf-fm cache verify google/gemma-2-2b-it --revision v1.0
 
 - `SHA256 OK` — the cached file matches the expected digest.
 - `SHA256 MISMATCH` — the cached file's digest differs (corruption); both expected and actual hashes are printed for forensics.
-- `no LFS hash` — the file has no LFS metadata (small git-stored files such as `config.json`); verification is skipped.
-- `not cached` — the file is listed remotely but not present in the local snapshot: it was never downloaded, which is not a fault (`MISSING` until v0.13.1).
+- `no LFS hash` — the file is cached but has no LFS metadata (small git-stored files such as `config.json`); verification is skipped.
+- `not cached` — the file is listed remotely but not present in the local snapshot: it was never downloaded, which is not a fault (`MISSING` until v0.13.1). This holds for a small git-stored file too; until v0.14.0 one that was never downloaded read `no LFS hash`.
 
 Exit code is non-zero only when at least one file mismatched; `skipped` and `not cached` alone are non-failures (a partial cache is a legitimate state). This makes the command safe to compose into CI / cron-style integrity checks.
 

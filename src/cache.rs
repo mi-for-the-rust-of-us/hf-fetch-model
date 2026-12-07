@@ -2190,7 +2190,9 @@ pub enum VerifyStatus {
         /// Actual `SHA256` hex digest computed from the local file.
         actual: String,
     },
-    /// File has no LFS metadata (small git-stored file); verification skipped.
+    /// File is in the local snapshot but has no LFS metadata (small
+    /// git-stored file); verification skipped. An absent one is
+    /// [`VerifyStatus::Missing`] (until v0.14.0 it was reported here).
     Skipped,
     /// File is absent from the local snapshot directory: listed on the Hub
     /// but never downloaded, which is not a fault. `hf-fm cache verify`
@@ -2295,6 +2297,23 @@ pub async fn verify_cache(
     verify_cache_with_progress(repo_id, token, revision, |_| {}).await
 }
 
+/// A listed file's status when it can be decided without reading the file:
+/// [`VerifyStatus::Missing`] when it is not in the snapshot, whether or not
+/// it has an LFS hash, then [`VerifyStatus::Skipped`] when it is there with
+/// no LFS hash to check against; `None` when it is there with one, and must
+/// be hashed.
+///
+/// Until v0.14.0 a file with no LFS hash was `Skipped` before its presence
+/// was looked at, so a small git-stored file never downloaded read
+/// `no LFS hash` instead of `not cached`, against [`verify_cache`]'s doc.
+const fn status_before_hashing(has_lfs: bool, present: bool) -> Option<VerifyStatus> {
+    match (present, has_lfs) {
+        (false, _) => Some(VerifyStatus::Missing),
+        (true, false) => Some(VerifyStatus::Skipped),
+        (true, true) => None,
+    }
+}
+
 /// Same as [`verify_cache`] but emits [`VerifyEvent`]s through `on_event`
 /// so callers can render streaming progress (e.g. a spinner per file).
 ///
@@ -2382,10 +2401,13 @@ where
             has_lfs,
         });
 
-        let status = match (remote.sha256.as_deref(), local_path.as_deref(), exists) {
-            (None, _, _) => VerifyStatus::Skipped,
-            (Some(_), None, _) | (Some(_), Some(_), false) => VerifyStatus::Missing,
-            (Some(expected), Some(path), true) => {
+        let decided = status_before_hashing(has_lfs, exists);
+        let status = match (decided, remote.sha256.as_deref(), local_path.as_deref()) {
+            (Some(status), _, _) => status,
+            // `status_before_hashing` decides every file that is absent or has
+            // no LFS hash, so neither shape reaches here.
+            (None, None, _) | (None, _, None) => VerifyStatus::Missing,
+            (None, Some(expected), Some(path)) => {
                 // BORROW: explicit .as_str() for &String → &str argument
                 match crate::checksum::verify_sha256(path, remote.filename.as_str(), expected).await
                 {
@@ -2522,6 +2544,28 @@ mod tests {
     use super::*;
 
     /// `resolved_file_size` on an ordinary file is just its length.
+    #[test]
+    fn an_absent_file_is_not_cached_whether_or_not_it_has_an_lfs_hash() {
+        // The case `cache verify gpt2` showed: a small git-stored file never
+        // downloaded read `no LFS hash` (Skipped) until v0.14.0.
+        assert!(matches!(
+            status_before_hashing(false, false),
+            Some(VerifyStatus::Missing)
+        ));
+        assert!(matches!(
+            status_before_hashing(true, false),
+            Some(VerifyStatus::Missing)
+        ));
+        assert!(matches!(
+            status_before_hashing(false, true),
+            Some(VerifyStatus::Skipped)
+        ));
+        assert!(
+            status_before_hashing(true, true).is_none(),
+            "a cached LFS file is hashed"
+        );
+    }
+
     #[test]
     fn resolved_file_size_reports_a_regular_file() {
         let tmp = tempfile::tempdir().unwrap();

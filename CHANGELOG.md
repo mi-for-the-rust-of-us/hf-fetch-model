@@ -153,6 +153,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`cache verify` says `not cached` for a small file you never
+  downloaded.** A file with no LFS hash (`.gitattributes`, `README.md`,
+  `config.json`) was reported as `no LFS hash` and counted as skipped
+  before anyone looked for it, so a repo downloaded in part showed files it
+  does not hold as skipped: on the maintainer's `gpt2`, 15 skipped where 6
+  are cached. The file's presence is now checked first, as
+  `cache::verify_cache` always documented: an absent file is
+  `VerifyStatus::Missing` (`not cached`), and `VerifyStatus::Skipped` means
+  a cached file with no hash to check. The exit code is unchanged, since
+  neither is a failure.
 - **A link that names a volume instead of a drive letter is reported as an
   absolute path.** Windows can store a junction's target as
   `\\?\Volume{GUID}\…`, the form `cache move` writes from this release on and
