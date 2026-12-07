@@ -32,6 +32,7 @@ A Rust library and CLI for downloading, inspecting and managing HuggingFace mode
 > - **I want to know which model to download** → [Inspect before you download](docs/tutorials/inspect-before-downloading.md): read tensor shapes, size, and architecture without pulling a single weight byte.
 > - **I want to know which quant fits my GPU** → [Pick a quant that fits before you download it](docs/tutorials/pick-a-quant-that-fits.md): aggregate a model's quant siblings into one table and plan `MoE` CPU offload before choosing.
 > - **I want to manage the models on my disk** → [Clean up before your disk fills](docs/tutorials/clean-up-before-your-disk-fills.md): see what the cache holds, then reclaim space safely.
+> - **I want to replace the disk my moved models live on** → [Replace the disk your moved models live on](docs/tutorials/replace-the-disk-your-moved-models-live-on.md): copy it, swap it, and point every link at the new copy, checked, without copying twice.
 >
 > Common questions live in the [FAQ](docs/FAQ.md); every flag is in the [CLI Reference](docs/cli-reference.md).
 
@@ -479,6 +480,7 @@ Filter, progress, auth, and more via the builder — see [Configuration](docs/co
 | [Inspect tutorial](docs/tutorials/inspect-before-downloading.md) | Walkthrough: read tensor metadata, size, and architecture without downloading weights |
 | [Quant tutorial](docs/tutorials/pick-a-quant-that-fits.md) | Walkthrough: compare a base model's quantized siblings and plan which one fits your GPU before downloading it (`quants --fits`, `--cache-headers`) |
 | [Cache tutorial](docs/tutorials/clean-up-before-your-disk-fills.md) | Walkthrough: see what the cache holds, then reclaim disk space safely (`du` → `status` → `cache dedupe` → `cache gc`) |
+| [Disk swap tutorial](docs/tutorials/replace-the-disk-your-moved-models-live-on.md) | Walkthrough: replace the disk that holds repos moved with `cache move`, from the real swap of a 159 GiB repo (`cache move --relink` → `du --strict` → `cache verify` → `cache dedupe`) |
 | [Case studies](docs/case-studies/) | Real investigations where `inspect` did the diagnostic work — per-layer shape variation, OOM forensics from a crash log, and remote GGUF inspect before and after growing read-ahead (up to 11.7× faster) |
 | [Search](docs/search.md) | Comma filtering, `--exact`, model card metadata |
 | [Configuration](docs/configuration.md) | Builder API, presets, progress callbacks |

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A tutorial, [Replace the disk your moved models live on](docs/tutorials/replace-the-disk-your-moved-models-live-on.md)**,
+  from the maintainer's own disk swap of 2026-12-05 and the v0.14.0
+  relinks that followed: rewrite old lettered links to name their volume,
+  copy the disk, read `du`'s `TARGET MISSING`, point each link at the new
+  copy with `cache move --relink`, then `cache verify` and `cache dedupe`.
+  It also says why a relink finds nothing to check offline in a repo
+  downloaded on Windows without symlink rights. Linked from the README,
+  the cache tutorial and the CLI reference.
+
 ### Fixed
 
 - **`cache move --relink` no longer prints "Hashing 0 B in 0 files" when
