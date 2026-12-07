@@ -6985,21 +6985,27 @@ fn print_relink_preview(plan: &cache::MovePlan) {
         println!("    to    {}", plan.destination.display());
     }
     print_link_form(plan.link_target.as_deref(), plan.link_fallback.as_deref());
-    let unchecked = if plan.unchecked_files > 0 {
-        format!(
-            "; {} {} no SHA-256 name can check",
-            plan.unchecked_files,
-            pluralize(plan.unchecked_files, "file", "files")
-        )
-    } else {
-        String::new()
-    };
-    println!(
-        "  Checked first, offline: {} {} ({}) hashed against their SHA-256 names{unchecked}.",
-        plan.files_to_hash,
-        pluralize(plan.files_to_hash, "file", "files"),
-        format_size(plan.bytes_to_hash)
+    let unchecked = format!(
+        "{} {} no SHA-256 name can check",
+        plan.unchecked_files,
+        pluralize(plan.unchecked_files, "file", "files")
     );
+    match (plan.files_to_hash, plan.unchecked_files) {
+        // A copy with no blob named by a SHA-256 (git-stored files only, or
+        // snapshot files with no blob behind them) has nothing to hash.
+        (0, 0) => println!("  Nothing here can be checked offline."),
+        (0, _) => println!("  Nothing here can be checked offline: {unchecked}."),
+        (files, unchecked_files) => println!(
+            "  Checked first, offline: {files} {} ({}) hashed against their SHA-256 names{}.",
+            pluralize(files, "file", "files"),
+            format_size(plan.bytes_to_hash),
+            if unchecked_files > 0 {
+                format!("; {unchecked}")
+            } else {
+                String::new()
+            }
+        ),
+    }
     let (then, kept) = if in_place {
         ("written again to name the same copy", "")
     } else if *from_resolves {
@@ -7053,7 +7059,14 @@ fn run_cache_relink(repo_arg: &str, dir: &Path, flags: MoveFlags) -> Result<(), 
     let result = cache::apply_move_with_progress(
         &plan,
         false,
-        move_progress(bar.as_ref(), "  Checked; swapping the link."),
+        move_progress(
+            bar.as_ref(),
+            if plan.files_to_hash == 0 {
+                "  Swapping the link."
+            } else {
+                "  Checked; swapping the link."
+            },
+        ),
     );
     if let Some(bar) = &bar {
         bar.finish_and_clear();
@@ -7062,13 +7075,16 @@ fn run_cache_relink(repo_arg: &str, dir: &Path, flags: MoveFlags) -> Result<(), 
     print_move_recovered(report.recovered);
 
     if plan.kind != cache::MoveKind::Finish {
-        println!(
-            "  Checked {} {} ({}) in {} against their SHA-256 names.",
-            report.hashed_files,
-            pluralize(report.hashed_files, "file", "files"),
-            format_size(report.hashed_bytes),
-            format_elapsed(started.elapsed())
-        );
+        // With nothing hashed, the "Not checked" line below says it all.
+        if report.hashed_files > 0 {
+            println!(
+                "  Checked {} {} ({}) in {} against their SHA-256 names.",
+                report.hashed_files,
+                pluralize(report.hashed_files, "file", "files"),
+                format_size(report.hashed_bytes),
+                format_elapsed(started.elapsed())
+            );
+        }
         if report.unchecked_files > 0 {
             println!(
                 "  Not checked: {} {} no SHA-256 name covers, such as git-stored files; \

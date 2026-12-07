@@ -7387,9 +7387,19 @@ fn cache_move_relink_names_what_it_cannot_check() {
         .args(["--relink", "--yes"]));
     assert!(success, "cache move --relink should succeed: {stderr}");
     assert!(
-        stdout.lines().any(|l| l
-            == "  Checked first, offline: 0 files (0 B) hashed against their SHA-256 names; \
-                2 files no SHA-256 name can check."),
+        stdout
+            .lines()
+            .any(|l| l
+                == "  Nothing here can be checked offline: 2 files no SHA-256 name can check."),
+        "{stdout}"
+    );
+    // Nothing was hashed, so no "Checked" line, in the progress or the result.
+    assert!(
+        stdout.lines().any(|l| l == "  Swapping the link."),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.lines().any(|l| l.starts_with("  Checked")),
         "{stdout}"
     );
     assert!(
