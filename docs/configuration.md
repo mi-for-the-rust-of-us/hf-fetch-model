@@ -318,7 +318,7 @@ let report = cache::apply_move_with_progress(&plan, false, |event| {
 println!("copied {} bytes, {} resumed", report.copied_bytes, report.resumed_bytes);
 ```
 
-A moved repo depends on the disk it was moved to. While that disk is unplugged or has another drive letter, the link in the cache leads nowhere and every size reads `0`; `cache::relocated_target_missing` and its by-ID twin `cache::repo_relocated_target_missing` (both since v0.13.1) tell that case from an empty repo, as `hf-fm du` does when it marks the row `TARGET MISSING`:
+A moved repo depends on the disk it was moved to. While that disk is unplugged (or, for a link that holds a drive letter, has another one), the link in the cache leads nowhere and every size reads `0`; `cache::relocated_target_missing` and its by-ID twin `cache::repo_relocated_target_missing` (both since v0.13.1) tell that case from an empty repo, as `hf-fm du` does when it marks the row `TARGET MISSING`:
 
 ```rust
 use hf_fetch_model::cache;
@@ -328,4 +328,36 @@ if cache::repo_relocated_target_missing(cache::RepoType::Model, "gpt2")? {
         eprintln!("gpt2 links to {}, which does not resolve", target.display());
     }
 }
+```
+
+On Windows, a link that `apply_move` writes since v0.14.0 names the volume (`\\?\Volume{GUID}\…`), found with `mountvol`, so it follows the disk under any drive letter. `MovePlan::link_target` is the path the link will hold, and `MovePlan::link_fallback` the reason it holds the drive letter instead, when `mountvol` names no volume; `MoveReport` carries both for the link actually written. For such a link, `cache::relocated_volume_connected` (since v0.14.0) says which cause leaves it dangling, `Some(false)` for a volume that is not connected and `Some(true)` for a directory gone from one that is; it returns `None` for a link that holds a drive letter, where a letter that is back may belong to another disk:
+
+```rust
+use hf_fetch_model::cache;
+
+if let Some(target) = cache::repo_relocated_to(cache::RepoType::Model, "gpt2")? {
+    match cache::relocated_volume_connected(&target) {
+        Some(false) => eprintln!("reconnect the disk, under any drive letter"),
+        Some(true) => eprintln!("the directory is gone from {}", target.display()),
+        None => {} // a drive-letter link, or not Windows
+    }
+}
+```
+
+`cache::plan_relink` (since v0.14.0) plans `hf-fm cache move --relink`: pointing a repo's link, live or dangling, at a copy of its bytes already at `<dir>/<folder>`, made by other means. The plan only reads; nothing is hashed until `apply_move` runs, which checks the copy offline against the SHA-256 names of its files (`MoveEvent::Checking`, then `File` and `Progress` events), refuses a copy that differs from what a live link leads to, and swaps the link. It copies nothing and deletes nothing, so `keep_original` does not apply, and the old target, when it still resolves to another directory, is reported as `MoveOriginal::Kept`:
+
+```rust
+use hf_fetch_model::cache;
+use std::path::Path;
+
+let plan = cache::plan_relink(cache::RepoType::Model, "gpt2", Path::new("E:/hf-cache"))?;
+println!(
+    "{} files ({} bytes) to hash, {} no SHA-256 name covers",
+    plan.files_to_hash, plan.bytes_to_hash, plan.unchecked_files
+);
+let report = cache::apply_move(&plan, false)?;
+println!(
+    "checked {} files; {} snapshot files are copies `cache dedupe` can link",
+    report.hashed_files, report.duplicated_copies
+);
 ```

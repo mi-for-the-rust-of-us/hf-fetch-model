@@ -11,7 +11,8 @@
 //! [`verify_duplicates()`] hashes the snapshot files that duplicate their
 //! blobs, [`plan_dedupe()`] and [`apply_dedupe()`] replace those files with
 //! hard links to their blobs, [`plan_move()`] and [`apply_move()`] move a
-//! repo to another disk behind a link ([`plan_move_back()`] brings it back),
+//! repo to another disk behind a link ([`plan_move_back()`] brings it back,
+//! and [`plan_relink()`] points the link at a copy already in place),
 //! and [`verify_cache()`] re-checks `SHA256` digests of cached files against
 //! `HuggingFace` LFS metadata.
 

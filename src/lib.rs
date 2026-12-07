@@ -9,7 +9,8 @@
 //! with maximum throughput, for reading their tensor metadata without
 //! downloading weights, and for managing the local cache: verifying it
 //! against the Hub, replacing the duplicated copies Windows leaves with hard
-//! links, and moving a repo to another disk behind a link (see [`cache`]).
+//! links, moving a repo to another disk behind a link, and pointing that link
+//! at a copy made by other means (see [`cache`]).
 //! Wraps [`hf_hub`] and adds repo-level orchestration.
 //!
 //! ## Quick Start
@@ -248,7 +249,15 @@
 //! verify by `SHA256`, link back, drop or keep the original), and
 //! [`cache::plan_move_back`] undoes it. Since v0.13.1
 //! [`cache::relocated_target_missing`] tells such a link whose target cannot
-//! be reached (its disk unplugged or re-lettered) from a repo that is empty.
+//! be reached from a repo that is empty. Since v0.14.0 a link that
+//! [`cache::apply_move`] writes on Windows names the volume
+//! (`\\?\Volume{GUID}\…`) rather than its drive letter, so it follows its
+//! disk under any letter; for such a link [`cache::relocated_volume_connected`]
+//! tells an unplugged disk from a directory gone from a connected one. And
+//! [`cache::plan_relink`] points a repo's link, live or dangling, at a copy of
+//! its bytes made by other means, after checking it offline against the
+//! `SHA256` names of its files; [`cache::apply_move`] performs it, copying and
+//! deleting nothing.
 //!
 //! For long verifications (multi-GiB safetensors files), drive
 //! [`cache::verify_cache_with_progress`] with an [`Fn`] callback that receives

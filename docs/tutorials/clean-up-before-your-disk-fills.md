@@ -55,6 +55,14 @@ STYLE CONVENTIONS for editing this tutorial — keep growth consistent.
    release makes to that output (checked against `cache verify gpt2` from a
    --release build); it was not recaptured. The TARGET MISSING row is
    described in prose, without a captured block.
+
+   v0.14.0 (2026-12-07) adds the relink dry run, captured whole from a
+   --release build of main on a throwaway cache (HF_HOME=D:\hf-fm-e2e-cache):
+   its repo was moved to D:\hf-fm-e2e-old, copied with robocopy to
+   D:\hf-fm-e2e-new, and the old folder renamed away; it is not the
+   tutorial's gpt2, and the text says so. The v0.13.0 cache move capture is
+   left as it was: v0.14.0 adds one line to that preview, quoted in the prose
+   after it, as a test move to this machine's D: printed it.
 3. Safety: every destructive command appears with --dry-run, or with its
    confirmation prompt visible and answered `n`. Never paste an output
    that shows an actual deletion the reader did not see previewed first.
@@ -279,6 +287,8 @@ Cache: C:\Users\Eric JACOPIN\.cache\huggingface\hub\models--microsoft--Phi-3.5-m
 20/20 complete, 0 partial, 0 missing
 ```
 
+With no repo, `hf-fm status` lists every cached model, each marked `ok`, `PARTIAL` or `TARGET MISSING` (a repo behind a link that does not resolve), and since v0.14.0 `hf-fm status --strict` exits non-zero when one is `TARGET MISSING`, as `du --strict` does, so a script can check the cache through either command.
+
 Four states can appear, and the all-green run above shows only one. Start a download and interrupt it — close the laptop, drop the connection, hit Ctrl-C — then ask `status` what survived. Here is an ungated Llama-3.1-8B mirror, fetched with `--preset safetensors` and interrupted partway through its four shards:
 
 ```sh
@@ -441,7 +451,25 @@ hf-fm cache delete gpt2 --dry-run
 
 `--with-target` deletes the bytes behind the link as well, only from a directory named like the repo's cache folder, and it always asks: `--yes` does not answer it.
 
-The link stores a path with its drive letter, so it depends on the disk keeping that letter. Unplug `D:`, and since v0.13.1 `du` lists `gpt2` last, with `—` for its size, `→ D:\hf-cache\models--gpt2  TARGET MISSING`, and a footer line saying that its bytes are not counted; `du --strict` exits non-zero for a script. When you replace that disk itself, copying it to a new one outside hf-fm, give the new disk the old letter before you reconnect the old one, and run `cache dedupe` on it if a moved repo had been deduplicated, since an outside copy turns hard links back into copies. The [CLI reference](../cli-reference.md#moving-the-disk-itself) gives the whole checklist.
+A link made since v0.14.0 follows its disk under any drive letter, since it names the volume (on Windows; a symlink on Linux and macOS holds the path), and the move's preview and result say so on a line of their own, `The link names the volume, \\?\Volume{8061e7a2-67ea-4338-9a52-5db11332ee1e}\, so it follows the disk under any drive letter.` A link made before stores the letter (`D:\hf-cache\models--gpt2`) until it is relinked. Unplug `D:`, and since v0.13.1 `du` lists `gpt2` last, with `—` for its size, its target and `TARGET MISSING`, and a footer line saying that its bytes are not counted and what to do; `du --strict` and, since v0.14.0, `status --strict` exit non-zero for a script.
+
+When you replace that disk itself, copying it to a new one outside hf-fm (robocopy, Explorer), the links still lead to the old disk. `cache move <repo> <DIR> --relink` (since v0.14.0) points a link at the copy without copying it again. Preview it first. Here on a throwaway repo, after its old folder was renamed away so the link no longer resolves:
+
+```sh
+hf-fm cache move julien-c/dummy-unknown D:\hf-fm-e2e-new --relink --dry-run
+```
+
+```
+  Relink julien-c/dummy-unknown  (553.2 KiB, 18 files, already in place)
+    from  \\?\Volume{8061e7a2-67ea-4338-9a52-5db11332ee1e}\hf-fm-e2e-old\models--julien-c--dummy-unknown  (does not resolve)
+    to    D:\hf-fm-e2e-new\models--julien-c--dummy-unknown
+  The link names the volume, \\?\Volume{8061e7a2-67ea-4338-9a52-5db11332ee1e}\, so it follows the disk under any drive letter.
+  Checked first, offline: 6 files (548.6 KiB) hashed against their SHA-256 names; 10 files no SHA-256 name can check.
+  Then D:\hf-fm-e2e-cache\hub\models--julien-c--dummy-unknown is pointed at the copy. Nothing is copied or deleted, so no free space is needed.
+  Dry run: nothing was hashed or changed.
+```
+
+The check hashes every blob named by a SHA-256, and every snapshot file of such a blob's length, against those names; the ten files it cannot check are git-stored ones (`config.json`, `README.md`), which `cache verify` checks against the Hub. While the old folder is still readable, a copy that differs from it is refused, since the old disk may be back on its old letter with stale bytes. The real run then swaps the link and deletes nothing, and the result points to `cache dedupe` if the outside copy turned hard links back into copies (it did here: `Note: 3 snapshot files hold a separate copy of their blob`). The [CLI reference](../cli-reference.md#moving-the-disk-itself) gives the whole checklist.
 
 **Leftover partials:** suppose you had *abandoned* that interrupted Llama download instead of resuming it. `cache clean-partial` sweeps the leftover `.chunked.part` files (and their resume sidecars) across the whole cache, with the same `--dry-run` / prompt / `--yes` controls. Run the dry run first:
 
@@ -542,7 +570,7 @@ cd (hf-fm cache path google/gemma-2-2b-it)         # PowerShell
 | Is this repo healthy? | `status <repo>`, `cache verify <repo\|N>` |
 | Remove repos | `cache delete <repo\|N>...` (`--dry-run`; a repo behind a link loses the link, `--with-target` the bytes) |
 | Move a repo to another disk, and back | `cache move <repo\|N> <DIR>` (`--dry-run` first; `--back`, `--keep-original`) |
-| A disk behind moved repos unplugged or replaced? | `du` (`TARGET MISSING`), `du --strict`, then `cache verify <repo>` and `cache dedupe` on the new disk |
+| A disk behind moved repos unplugged or replaced? | `du` (`TARGET MISSING`), `du --strict` / `status --strict`, then `cache move <repo> <DIR> --relink` to the new copy, `cache verify <repo>` and `cache dedupe` |
 | Remove interrupted-download leftovers | `cache clean-partial` |
 | Reclaim space in bulk | `cache gc --older-than D` / `--max-size S` (+ `--except`, always `--dry-run` first) |
 | Hand the path to another tool | `cache path <repo>` |

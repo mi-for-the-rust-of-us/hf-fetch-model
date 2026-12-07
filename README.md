@@ -67,7 +67,7 @@ Without `--force`, a stale local registry index can cause `cargo install` to exi
 | `hf-fm cache dedupe [REPO_ID\|N]...` | Reclaim the duplicated copies (Windows): replace each snapshot file that equals its blob with a hard link to it, keeping every model; `--dry-run` to preview |
 | `hf-fm cache delete <REPO_ID\|N>...` | Delete cached repos: several per call, `--dry-run` to preview; a repo moved to another disk behind a link loses the link only |
 | `hf-fm cache gc --older-than/--max-size` | Garbage-collect cached models by age and/or size budget |
-| `hf-fm cache move <REPO_ID\|N> <DIR>` | Move a cached repo to another disk and leave a link to it in the cache, every file verified by SHA-256; `--back` brings it back, `--dry-run` to preview |
+| `hf-fm cache move <REPO_ID\|N> <DIR>` | Move a cached repo to another disk and leave a link to it in the cache, every file verified by SHA-256; `--back` brings it back, `--relink` points the link at a copy already there (checked first, nothing copied), `--dry-run` to preview |
 | `hf-fm cache path <REPO_ID\|N>` | Print snapshot directory path (for scripting) |
 | `hf-fm cache verify <REPO_ID\|N>` | Re-verify SHA256 digests of cached files against HF LFS metadata |
 | `hf-fm diff <REPO_A> <REPO_B>` | Compare tensor layouts between two models |
@@ -81,7 +81,7 @@ Without `--force`, a stale local registry index can cause `cargo install` to exi
 | `hf-fm peek <REPO_ID> <FILE>` | Print a small file's content (config, README, `.gz` sidecar) without downloading — `--head`/`--tail` bound the read, `--gunzip` decodes, `--max` caps the size (no tensor formats — use `inspect` for those) |
 | `hf-fm quants <REPO_ID>` | Aggregate a base model's quant sibling repos into one sorted table; add `--fits <SIZE> [--reserve <SIZE>]` for an offload-aware VRAM fit plan, and `--cache-headers` to reuse the headers it reads |
 | `hf-fm search <QUERY>` | Search the HuggingFace Hub for models |
-| `hf-fm status [REPO_ID]` | Per-repo: per-file download status (complete / partial / missing / excluded). With no `REPO_ID`: a table of all cached repos, each marked `ok`, `PARTIAL` or `TARGET MISSING`. |
+| `hf-fm status [REPO_ID]` | Per-repo: per-file download status (complete / partial / missing / excluded). With no `REPO_ID`: a table of all cached repos, each marked `ok`, `PARTIAL` or `TARGET MISSING` (`--strict` exits non-zero on one). |
 
 See [CLI Reference](docs/cli-reference.md) for all flags and output examples.
 
@@ -437,7 +437,7 @@ $ hf-fm cache move mntss/clt-gemma-2-2b-2.5M D:\hf-cache --dry-run
   Dry run: nothing was copied or changed.
 ```
 
-The link names the other disk by its drive letter. Since 0.13.1, while that disk is unplugged or re-lettered, `du` lists the repo last as `TARGET MISSING` rather than leaving it out, and `du --strict` exits non-zero; the [CLI reference](docs/cli-reference.md#moving-the-disk-itself) has the checklist for replacing the disk itself.
+Since 0.14.0 the junction names the other disk's volume, not its drive letter, so it follows the disk if Windows gives it another letter, and an old disk that takes the letter back can never capture it; the preview and the result say so (`The link names the volume, \\?\Volume{…}\, so it follows the disk under any drive letter.`). While the disk is unplugged, `du` lists the repo last as `TARGET MISSING` rather than leaving it out (since 0.13.1), and `du --strict` and `status --strict` exit non-zero. When the disk itself is replaced, copied to a new one with robocopy or Explorer, `cache move <repo> <DIR> --relink` points each link at the new copy without copying it again: it hashes the copy against the SHA-256 names of its files first, refuses a copy that differs from what the old link still leads to, and deletes nothing. The [CLI reference](docs/cli-reference.md#moving-the-disk-itself) walks through it with real output.
 
 The [cache tutorial](docs/tutorials/clean-up-before-your-disk-fills.md) walks through all of it.
 

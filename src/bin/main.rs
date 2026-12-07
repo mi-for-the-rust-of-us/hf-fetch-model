@@ -525,9 +525,11 @@ See also: hf-fm list-families, hf-fm discover")]
         /// resolve (`TARGET MISSING`), after the usual output.
         ///
         /// A repo moved to another disk by `cache move` is a link to it; if
-        /// that disk is unplugged or gets another drive letter, the repo reads
-        /// as empty. Without this flag `du` still lists and flags it, and
-        /// exits 0. With a repo argument, only that repo is checked.
+        /// that disk is unplugged, or its directory is renamed or deleted,
+        /// the repo reads as empty (so does a link made before v0.14.0 when
+        /// its disk gets another drive letter). Without this flag `du` still
+        /// lists and flags it, and exits 0. With a repo argument, only that
+        /// repo is checked.
         #[arg(long)]
         strict: bool,
     },
@@ -4928,9 +4930,11 @@ struct DuJson {
     /// What `--verify-duplicates` found; absent without the flag.
     #[serde(skip_serializing_if = "Option::is_none")]
     verification: Option<DuplicateVerification>,
-    /// Bytes on disk by volume (a drive letter on Windows), present only when
-    /// the cache's bytes sit on more than one, as after a repo was moved to
-    /// another disk behind a link (new in v0.12.5). Sums to `total_bytes`.
+    /// Bytes on disk by volume (a drive letter on Windows, or
+    /// `\\?\Volume{GUID}` for a volume with none, since v0.14.0), present
+    /// only when the cache's bytes sit on more than one, as after a repo was
+    /// moved to another disk behind a link (new in v0.12.5). Sums to
+    /// `total_bytes`.
     #[serde(skip_serializing_if = "Option::is_none")]
     volume_bytes: Option<BTreeMap<String, u64>>,
     /// Bytes in the cache's `.hf-fm-move/` directory: originals kept by

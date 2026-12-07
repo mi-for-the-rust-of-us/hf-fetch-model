@@ -1,7 +1,7 @@
 # Rust Ecosystem Comparison
 
 **Date surveyed:** December 2026
-**hf-fetch-model version at survey:** v0.13.1
+**hf-fetch-model version at survey:** v0.13.1 (hf-fm's own entries updated for v0.14.0 on 2026-12-07; the other tools are as surveyed)
 **Scope:** Rust crates and binaries only. Python tooling (`huggingface-cli`/`hf`, `accelerate`, `hf-mem`) is out of scope for the matrix by design: this comparison exists to help downstream Rust consumers evaluate alternatives in their own ecosystem. A few Python analogs are named in prose as cross-ecosystem context, but they are never scored in the matrix.
 
 > **Revision note (December 2026).** Re-baselined from v0.12.2 to v0.13.1, and every competitor re-checked against crates.io, GitHub and, where a claim needed it, the tool's source or README. Items verified only from a README are marked so.
@@ -11,6 +11,7 @@
 > - **`cache dedupe`**, which reclaims those copies as hard links (v0.12.6; 763 GiB down to 609 GiB on the maintainer's cache);
 > - **`cache move`**, which relocates a repo to another disk behind a junction or symlink, and back (v0.13.0);
 > - **links that do not resolve**, reported instead of silently dropped after a disk swap, with `du --strict` (v0.13.1);
+> - **`cache move --relink`**, which points a repo's link at a copy made by other means after checking it offline against SHA-256 names, junctions that name the volume rather than its drive letter, and `status --strict` (v0.14.0, added after the survey; the other tools were not re-checked for it);
 > - growing read-ahead for remote GGUF headers (up to 11.7× faster) and `_with_config` inspect twins (v0.12.3).
 >
 > Since October, elsewhere:
@@ -45,14 +46,14 @@
 5. **Du** — cache disk usage with a numbered list, drill-down by index, `--age`, `--tree` (box-drawing connectors), partial-download markers (`●`) and `--json`. Every figure is bytes on disk: blobs, Windows snapshot copies and sidecars (v0.12.2).
    - **Whole cache** (v0.12.5): dataset and Space repos are listed, addressed as `datasets/org/name` and `spaces/org/name`; root-level repos (`gpt2`) resolve by their bare name.
    - **`du <repo>`** splits the gap between listed and on-disk bytes into duplicated copies, orphan blobs, partial downloads and bookkeeping.
-   - **Links** (v0.12.5, v0.13.1): a relocated repo shows its target, and the footer splits the cache by volume (`By volume: C: … · D: …`). A link whose target cannot be reached is listed as `TARGET MISSING` instead of vanishing; `du --strict` exits non-zero on one.
+   - **Links** (v0.12.5, v0.13.1, v0.14.0): a relocated repo shows its target, and the footer splits the cache by volume (`By volume: C: … · D: …`). A link whose target cannot be reached is listed as `TARGET MISSING` instead of vanishing; `du --strict` exits non-zero on one. A link that names its volume says whether the disk is unplugged or the directory gone (v0.14.0).
 6. **CacheMgmt** — `cache delete` (several repos, `--dry-run`; on a relocated repo it removes the link, or the bytes too with `--with-target`), `cache clean-partial`, `cache gc --older-than/--max-size --except --dry-run` (skips relocated repos, shows the duplicated bytes beside its proposal), `cache verify` (re-checks SHA256 against HF LFS metadata, with streaming progress), `cache path` (prints the snapshot path for shell substitution).
 7. **Search** — Hub search with multi-term filtering, `--library`, `--pipeline`, `--tag`, and `--exact` for a full-id match with model card display.
 8. **Info** — model card + README display.
-9. **Status** — per-repo file-level cache state (Complete / Partial / Missing / Excluded), with per-file partial attribution, `--json`, a `du` index as argument, and `TARGET MISSING` for a dangling link.
+9. **Status** — per-repo file-level cache state (Complete / Partial / Missing / Excluded), with per-file partial attribution, `--json`, a `du` index as argument, and `TARGET MISSING` for a dangling link (`--strict` exits non-zero on one, v0.14.0).
 10. **ListFiles** — remote file listing with sizes + SHA256, optional `--show-cached` cross-reference, `--json`.
 11. **Discover** — `model_type` grouping over the local cache and Hub discovery of new families. **`quants`** aggregates a base model's quantized sibling repos: it finds them by name and confirms them by GGUF metadata backlinks.
-12. **Lib** — embeddable Rust library API, consumed by `candle-mi`. Built on `hf-hub` 1.0, `anamnesis` 0.7.11 (tensor-format parsers) and `hypomnesis` 0.2.15 (GPU memory, used by the CLI). The inspect entry points have `_with_config` twins that honour a `FetchConfig`'s token, revision and output directory (v0.12.3), and every cache command has its library half (`cache::plan_dedupe` / `apply_dedupe`, `cache::plan_move` / `apply_move`, `cache::relocated_target_missing`, …).
+12. **Lib** — embeddable Rust library API, consumed by `candle-mi`. Built on `hf-hub` 1.0, `anamnesis` 0.7.11 (tensor-format parsers) and `hypomnesis` 0.2.15 (GPU memory, used by the CLI). The inspect entry points have `_with_config` twins that honour a `FetchConfig`'s token, revision and output directory (v0.12.3), and every cache command has its library half (`cache::plan_dedupe` / `apply_dedupe`, `cache::plan_move` / `cache::plan_relink` / `apply_move`, `cache::relocated_target_missing`, `cache::relocated_volume_connected`, …).
 13. **VRAMFit** — "does this model fit on my GPU?" from metadata only (no weight download). See the dedicated section below.
     - **`inspect --check-gpu`:** v0.10.1. KV-cache budgeting at `--context N` and hybrid Mamba/attention accounting came in v0.10.4, and a `Spilling:` capability line in v0.12.0.
     - **`quants --fits <SIZE> [--reserve <SIZE>]`:** v0.12.1. An offload-aware plan across quantized siblings, which reads real `.gguf` headers for over-budget candidates.
@@ -60,7 +61,8 @@
     - **Duplicates:** `du` names the second copy of a file stored beside its blob on Windows, which `hf-hub` 1.0 leaves for every file it downloads, and `huggingface_hub` for a blob another revision already holds (a `DUP` column, `--sort dup`, and `--verify-duplicates`, which hashes each copy against its blob).
     - **`cache dedupe`** (v0.12.6) replaces each copy with a hard link to its blob after a byte-for-byte comparison (`--verify` also checks the SHA-256), skipping repos with a download in progress and files another process holds.
     - **`cache move <REPO|N> <DIR>`** (v0.13.0) moves a repo to another disk and leaves a junction (Windows, no privilege needed) or a symlink in the cache. Every file is SHA-256-verified on both sides, hard links stay hard links, an interrupted move resumes, and `--back` brings the repo home.
-    - **After a disk swap** (v0.13.1), every command names a link that does not resolve instead of calling the repo uncached. The docs cover moving the disk itself: an outside copy flattens hard links (rerun `cache dedupe`), and a junction stores a drive letter.
+    - **After a disk swap** (v0.13.1), every command names a link that does not resolve instead of calling the repo uncached. The docs cover moving the disk itself: an outside copy flattens hard links (rerun `cache dedupe`).
+    - **`cache move --relink`** (v0.14.0) points a repo's link, live or dangling, at a copy already made by other means (robocopy, a new disk), after hashing it offline against its files' SHA-256 names and, while the old target is readable, comparing the two trees, so a stale disk back on its old letter is refused. It copies and deletes nothing. On Windows, new junctions name the volume (`\\?\Volume{GUID}\…`, from `mountvol`), so they follow the disk under any drive letter instead of storing one.
 
 The bin is `hf-fm` (alias `hf-fetch-model`); installed via `cargo install hf-fetch-model --features cli`. GPU detection is delegated to `hypomnesis` (NVML / DXGI / `nvidia-smi`, plus Metal on macOS).
 
@@ -300,7 +302,7 @@ Capability headers (the 14 hf-fm areas above):
 
 | Tool | MultiDL | DLFile | Inspect | Diff | Du | CacheMgmt | Search | Info | Status | ListFiles | Discover | Lib | VRAMFit | DiskLayout |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| **hf-fetch-model v0.13.1** *(reference)* | ✓ | ✓ | ✓ 4 fmts remote+cached, tree, dtypes, group-by, quant, sharded, JSON, header cache | ✓ +dtypes, collapse, config | ✓ tree, bytes on disk, DUP, datasets/Spaces, per volume, `--strict` | ✓ delete/clean-partial/gc/verify/path | ✓ | ✓ | ✓ | ✓ | ✓ +quant siblings | ✓ | ✓ +KV/ctx, quant fit plan | ✓ dedupe, move/`--back`, dangling links |
+| **hf-fetch-model v0.14.0** *(reference)* | ✓ | ✓ | ✓ 4 fmts remote+cached, tree, dtypes, group-by, quant, sharded, JSON, header cache | ✓ +dtypes, collapse, config | ✓ tree, bytes on disk, DUP, datasets/Spaces, per volume, `--strict` | ✓ delete/clean-partial/gc/verify/path | ✓ | ✓ | ✓ | ✓ | ✓ +quant siblings | ✓ | ✓ +KV/ctx, quant fit plan | ✓ dedupe, move/`--back`/`--relink`, dangling links, links by volume |
 | hf-hub 1.0.0 | ◐ file-level concurrency | ✓ globs | — | — | ◐ `scan_cache` | — | ✓ `list_models` | ◐ metadata | — | ✓ `list_tree` + LFS sha | — | ✓ | — | — copies on Windows |
 | modelhub 0.2.3 | ◐ resumable | ✓ | — | — | ◐ list | ◐ check by size, clear | — | — | ◐ | — | — | ✓ (HF+ModelScope) | — | — |
 | rust-hf-downloader 2.19.0 | ✓ 8 chunks/file, resume | ✓ | — | — | — | ◐ writes/locates HF cache | ✓ TUI + CLI | — | — | ◐ | — | — bin only | — | — |
@@ -342,7 +344,7 @@ The list has moved: two October gaps are gone, one is narrower, and the cache wo
 
 **Still unique:**
 
-- **Deduplicating and relocating the HF cache (DiskLayout).** On Windows `hf-hub` 1.0.0 and `hf-fetch` store every snapshot file as a copy beside its blob; Python's `huggingface_hub` without symlinks, and `hf-hub`'s unreleased `main`, copy a blob that is already present. hf-fm alone names those copies (`DUP`), reclaims them as hard links (`cache dedupe`), and avoids making them in its own downloads. It alone moves a repo to another disk behind a link with SHA-256 verification and resume (`cache move`, `--back`), splits the cache by volume, and reports a link whose target is gone (`TARGET MISSING`, `du --strict`) instead of letting the repo vanish. The nearest tools work across caches, not within one: `hf2lms` hard-links GGUFs into LM Studio, `gguf-janitor` links duplicates across tools, `Jharu` moves duplicates to the Trash. Python's `hf cache` has none of it.
+- **Deduplicating and relocating the HF cache (DiskLayout).** On Windows `hf-hub` 1.0.0 and `hf-fetch` store every snapshot file as a copy beside its blob; Python's `huggingface_hub` without symlinks, and `hf-hub`'s unreleased `main`, copy a blob that is already present. hf-fm alone names those copies (`DUP`), reclaims them as hard links (`cache dedupe`), and avoids making them in its own downloads. It alone moves a repo to another disk behind a link with SHA-256 verification and resume (`cache move`, `--back`), re-points that link at a copy made by other means after checking it (`--relink`, v0.14.0), splits the cache by volume, and reports a link whose target is gone (`TARGET MISSING`, `du --strict`) instead of letting the repo vanish. The nearest tools work across caches, not within one: `hf2lms` hard-links GGUFs into LM Studio, `gguf-janitor` links duplicates across tools, `Jharu` moves duplicates to the Trash. Python's `hf cache` has none of it.
 - **HF-aware cache lifecycle with LFS-checksum verify.** `hf-store-rs` (v0.1.0, README only, no commits since August) remains the only other Rust tool found with HF-cache-aware verify and gc. Others list, scan or delete: `hf-hub` `scan_cache`, `mistral.rs` `cache list/delete`, `modelhub` (completeness by size), `loadmaster` `scan`. None verifies SHA256 against the Hub's LFS metadata as `cache verify` does, and none has `clean-partial` or revision-aware gc.
 - **`du` over the whole HF cache with a tree, index drill-down and an attributed gap** (duplicated copies, orphan blobs, partial downloads, bookkeeping). Others list per-repo sizes.
 - **Quantized-sibling aggregation** (`quants`). `sift`, `loadmaster` and `llmfit` compare quants *within* a repo or a catalog; none found gathers a base model's sibling repos across publishers, confirmed by GGUF metadata backlinks, and plans across them.

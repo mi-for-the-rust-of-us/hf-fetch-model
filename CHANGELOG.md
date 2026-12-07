@@ -98,6 +98,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   why. Links made before 0.14.0 are not
   rewritten except by `--relink`. Other platforms are unchanged: a symlink
   holds the path.
+- **The docs replace the hand-made link with `--relink`.** The CLI
+  reference's "Moving the disk itself" walks through a relink with output
+  captured from the release build (the dangling link, the dry run, the
+  result, the refusal of a stale copy), says what a link that names the
+  volume changes, and keeps the drive-letter advice for links made before
+  0.14.0; its `cache move` section documents `--relink`, the link form and
+  the check, and `du`'s and `status`'s sections the new footer, the
+  `\\?\Volume{GUID}` cell, `new_link` and `status --strict`. The FAQ's
+  `mklink /J` recipe and its "planned for v0.14.0" become `--relink`; the
+  README, the cache tutorial (with a captured relink dry run), the library
+  guide (`plan_relink`, `relocated_volume_connected`), `architecture.md`, the
+  ecosystem comparison (hf-fm's own entries) and the crate docs follow.
+  `du --strict`'s help no longer says that a new drive letter leaves a link
+  dangling, since a link that names the volume follows it.
 
 - **The crate now introduces itself by what sets it apart.** The crates.io
   description, the README's opening paragraph and the crate docs' first

@@ -12,7 +12,10 @@
 //! kept. [`plan_move_back`] does the reverse for a repo already behind a link:
 //! its bytes come back into the cache and replace the link. [`plan_relink`]
 //! points a link at a copy of the repo already in place, copying nothing (new
-//! in v0.14.0; see the `relink` module).
+//! in v0.14.0; see the `relink` module). On Windows, a link that a move away
+//! or a relink makes names the volume, `\\?\Volume{GUID}\…`, rather than its drive
+//! letter, so it follows the disk under any letter (new in v0.14.0; see the
+//! `volume` module).
 //!
 //! Every intermediate state has a name a later run recognises, so an
 //! interrupted move needs no journal:
@@ -339,7 +342,8 @@ pub struct MoveReport {
     /// What became of the original; `None` when nothing was moved, as when
     /// putting back an entry an interrupted move set aside was the whole move.
     /// For a relink, [`MoveOriginal::Kept`] names the old target when the old
-    /// link resolved; `None` when it did not.
+    /// link resolved to another directory; `None` when it did not resolve, or
+    /// when it led to the copy itself and only its form changed.
     pub original: Option<MoveOriginal>,
     /// The path the cache entry's link now holds, when one was made: by a
     /// move away or a relink (new in v0.14.0). See

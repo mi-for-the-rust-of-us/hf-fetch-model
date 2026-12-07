@@ -1,6 +1,6 @@
 # Architecture
 
-<!-- Last updated: 2026-10-12, hf-fm v0.12.3 (lib.rs re-exports the inspect entry points; inspect's _with_config twins; http_range as the substrate) -->
+<!-- Last updated: 2026-12-07, hf-fm v0.14.0 (cache move --relink and links that name the volume: cache/relocate/relink.rs and cache/relocate/volume.rs); before that, 2026-10-12, hf-fm v0.12.3 (lib.rs re-exports the inspect entry points; inspect's _with_config twins; http_range as the substrate) -->
 
 ## Stack
 
@@ -46,7 +46,7 @@ hf-fetch-model   (the library; the hf-fm CLI is behind feature "cli")
 - **GPU-fit verdict**: whether a model fits the local GPU, from its tensor sizes and a KV-cache budget at a given context (CLI `inspect --check-gpu`), and an offload-aware fit plan across a base model's quantized siblings (CLI `quants --fits`)
 - **Small-file peek**: print a config, README or `.gz` sidecar from a repo without downloading it
 - **Cache management**: download state (complete / partial / missing / excluded) per file; disk usage per repo and globally, counted as bytes on disk, with dataset and Space repos, the duplicated Windows copies named, and a split by volume; garbage collection by age and size budget; delete; partial-download cleanup
-- **Disk layout**: replacing the duplicated Windows copies with hard links to their blobs (`cache dedupe`), moving a repo to another disk behind a junction or symlink and back (`cache move`), and reporting a cache entry whose link no longer resolves; `hf-hub` 1.0 writes every Windows snapshot file as a copy and does none of this
+- **Disk layout**: replacing the duplicated Windows copies with hard links to their blobs (`cache dedupe`), moving a repo to another disk behind a junction or symlink and back (`cache move`), pointing that link at a copy made by other means after checking it offline (`cache move --relink`), and reporting a cache entry whose link no longer resolves; on Windows the junction names the volume rather than its drive letter, so it follows the disk; `hf-hub` 1.0 writes every Windows snapshot file as a copy and does none of this
 - **Model search and discovery**: query the HuggingFace Hub API with multi-term filtering, model card metadata, and server-side library/pipeline filtering; discover new model families and a base model's quant siblings
 - **Model card and README display**: fetch and display model metadata and README text via the CLI `info` subcommand
 - **Adapter config detection**: auto-detect `adapter_config.json` in PEFT adapter repos during `inspect` and display base model, rank, alpha, and target modules
@@ -65,7 +65,7 @@ hf-fetch-model   (the library; the hf-fm CLI is behind feature "cli")
 | `http_range` | public | `HttpRangeReader`: the `Read + Seek` over HTTP Range requests that remote inspection runs on, with request and byte caps; the substrate under `inspect`'s entry points, for a reader-based parser of your own |
 | `header_cache` | public | Opt-in on-disk cache of parsed remote headers (`--cache-headers`), with its one-hour trust window |
 | `peek` | public | Small-file reads (`hf-fm peek`), with optional gzip decoding |
-| `cache` | public | Cache inspection, status, disk usage, verification and cleanup; its private `cache::dedupe` submodule (`cache/dedupe.rs`) replaces duplicated snapshot copies with hard links (`plan_dedupe` / `apply_dedupe`, re-exported from `cache`) and holds the one routine that swaps a pointer for a link, which the download path also uses; its private `cache::relocate` submodule (`cache/relocate.rs`) moves a repo to another disk behind a link and back (`plan_move` / `plan_move_back` / `apply_move`, re-exported from `cache`), creating the junction through the `junction` crate on Windows |
+| `cache` | public | Cache inspection, status, disk usage, verification and cleanup; its private `cache::dedupe` submodule (`cache/dedupe.rs`) replaces duplicated snapshot copies with hard links (`plan_dedupe` / `apply_dedupe`, re-exported from `cache`) and holds the one routine that swaps a pointer for a link, which the download path also uses; its private `cache::relocate` submodule (`cache/relocate.rs`) moves a repo to another disk behind a link and back (`plan_move` / `plan_move_back` / `apply_move`, re-exported from `cache`), creating the junction through the `junction` crate on Windows; its children `relocate/relink.rs` (`plan_relink`: point the link at a copy already in place, checked against the SHA-256 names of its files) and `relocate/volume.rs` (the volume a new junction names, `\\?\Volume{GUID}\`, read from `%SystemRoot%\System32\mountvol.exe`, since this crate forbids `unsafe` and so cannot call `GetVolumeNameForVolumeMountPointW`) |
 | `cache_layout` | public | Path construction for the HF cache layout and hf-fetch-model's sidecars |
 | `auth` | public | `resolve_token`: the token every request carries, explicit or found the way `huggingface_hub` finds one (`HF_TOKEN`, the `hf auth login` token file) |
 | `checksum` | public | SHA256 verification |

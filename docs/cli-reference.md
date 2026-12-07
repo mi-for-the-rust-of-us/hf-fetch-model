@@ -54,7 +54,7 @@ cargo install hf-fetch-model --features cli
 | `cache clean-partial [REPO_ID\|N]` | Remove interrupted downloads' temp files (`.chunked.part`, and `hf-hub` / `huggingface_hub`'s `.incomplete`) |
 | `cache dedupe [REPO_ID\|N]...` | Reclaim the duplicated copies: replace each snapshot file that equals its blob with a hard link to it (every cached model when no repo is given), `--dry-run` to preview |
 | `cache delete <REPO_ID\|N>...` | Delete cached repos (each `models--org--name/` directory): several per call, `--dry-run` to preview, a repo moved behind a link loses the link only |
-| `cache move <REPO_ID\|N> <DIR>` | Move a cached repo to another disk and leave a link to it in the cache (copy, verify by SHA-256, link, delete or keep the original); `--back` brings it back, `--dry-run` to preview |
+| `cache move <REPO_ID\|N> <DIR>` | Move a cached repo to another disk and leave a link to it in the cache (copy, verify by SHA-256, link, delete or keep the original); `--back` brings it back, `--relink` points the link at a copy already at `<DIR>`, `--dry-run` to preview |
 | `cache path <REPO_ID\|N>` | Print the snapshot directory path for scripting |
 | `cache verify <REPO_ID\|N>` | Re-verify SHA256 digests of cached files against HuggingFace LFS metadata |
 | `inspect <REPO_ID> [FILENAME]` | Inspect `.safetensors` / `.npz` / `.gguf` / `.pth` headers (remote or cached) — tensor names, shapes, dtypes; auto-detects PEFT adapter config |
@@ -63,7 +63,7 @@ cargo install hf-fetch-model --features cli
 | `peek <REPO_ID> <FILENAME>` | Print a small file's content — `config.yaml`, `README.md`, `.gz` sidecars — without downloading. No tensor formats (use `inspect`); no anamnesis dispatch |
 | `quants <REPO_ID>` | Aggregate a base model's quant sibling repos into one sorted table; `--fits <SIZE> [--reserve <SIZE>]` adds an offload-aware VRAM fit plan |
 | `search <QUERY>` | Search the HuggingFace Hub for models (by downloads) |
-| `status [REPO_ID\|N]` | Show download status — per-repo detail (by name or `du` index), or cache-wide summary |
+| `status [REPO_ID\|N]` | Show download status — per-repo detail (by name or `du` index), or cache-wide summary (`--strict` exits non-zero on a link that does not resolve) |
 
 `<ARG>` = required, `[ARG]` = optional.
 
@@ -455,11 +455,11 @@ Since v0.12.5 `du` lists every repo the cache holds: models, datasets and Spaces
 
 **Duplicated copies.** Where a snapshot file is stored again beside its blob (what `hf-hub` leaves on Windows, which never tries a symlink), `du` adds a `DUP` column beside `SIZE` and a footer, `154.16 GiB of 763.22 GiB are duplicated copies (21 repos)`. The column appears only when some repo has copies, so a cache of symlinks prints as it always did. A blob counts when a snapshot file of the same length that is neither a link nor the blob itself exists in the same repo, each blob pairing with one file; a blob that a symlink or hard link points at does not. `du <REPO_ID>` ends with the gap in figures, `duplicated copies 7.12 GiB · orphan blobs 0 B · partial downloads 0 B · bookkeeping 140 B`, which with the listed bytes add up to `total on disk` (where the listing is the larger, as for symlinked entries sharing one blob across revisions, it keeps the note that names the possibilities). [`cache dedupe`](#cache-dedupe-flags) reclaims the copies; the footer, `du <REPO_ID>` and `cache gc --dry-run` point to it where a model repo holds some. Since v0.12.6 a hard-linked pointer is recognised on Windows too (by volume serial number and file index), so it is counted once and is not a duplicate.
 
-**Relocated repos.** A repo whose cache entry is a symlink or a Windows junction to a directory elsewhere (moved to another disk) is marked with `→` and its target, reported as `relocated_to` in `--json`, and named in `du <REPO_ID>`. Every figure still counts it; when the bytes sit on more than one volume the footer adds `By volume: C: 762.71 GiB · D: 525.44 MiB` (`volume_bytes` in `--json`). `cache move` makes such a repo.
+**Relocated repos.** A repo whose cache entry is a symlink or a Windows junction to a directory elsewhere (moved to another disk) is marked with `→` and its target, reported as `relocated_to` in `--json`, and named in `du <REPO_ID>`. Every figure still counts it; when the bytes sit on more than one volume the footer adds `By volume: C: 762.71 GiB · D: 525.44 MiB` (`volume_bytes` in `--json`). A volume with no drive letter, reached only through a link that names it, has a cell of its own labelled `\\?\Volume{GUID}` (since v0.14.0). `cache move` makes such a repo.
 
-**Links that do not resolve.** Since v0.13.1, a relocated repo whose link leads nowhere (the disk it was moved to is unplugged or has another drive letter, or the target was deleted or renamed) is listed after every repo with bytes, with `—` for its size and files and `TARGET MISSING` after its target, instead of being left out: until then a disk swap made such repos vanish from `du` without a word. A footer line counts them, says that their bytes are not in the total, and names what to do: reconnect the disk under the same drive letter or mount point, or remove the link with `cache delete <N>`, which leaves whatever is behind it alone. `--json` sets `"target_missing": true` on such a repo (absent otherwise), and `--strict` turns the exit status non-zero. `du <REPO_ID>` says that the link does not resolve, `status` shows `TARGET MISSING` instead of `ok` (`"target_missing": true` in `status --json`), and `status <REPO_ID>`, `cache path` and `cache verify` fail with an error naming the link and its target, rather than calling the repo not cached. `cache gc` already skipped every relocated repo, so it never touches one; its preview lists such a repo as `TARGET MISSING` rather than `0 B`. Since the same release a relocated repo is listed whatever its size, so a link to an empty directory shows as a `0 B` row rather than being left out. See [Moving the disk itself](#moving-the-disk-itself).
+**Links that do not resolve.** Since v0.13.1, a relocated repo whose link leads nowhere (the disk it was moved to is unplugged or has another drive letter, or the target was deleted or renamed) is listed after every repo with bytes, with `—` for its size and files and `TARGET MISSING` after its target, instead of being left out: until then a disk swap made such repos vanish from `du` without a word. A footer line counts them, says that their bytes are not in the total, and names what to do: reconnect the disk under the same drive letter or mount point, point the link at a copy made elsewhere with `cache move <N> <DIR> --relink` (since v0.14.0), or remove the link with `cache delete <N>`, which leaves whatever is behind it alone. Since v0.14.0 a link that names its volume (`\\?\Volume{GUID}\…`, what `cache move` writes on Windows) is printed whole, and tells the two causes apart: the footer asks for the disk under any drive letter when the volume is not connected, and says the directory was deleted, renamed or moved when it is; `du <REPO_ID>` and the errors below say the same. A drive-letter link cannot tell them apart, since a disk now at that letter may not be the one it was moved to. `--json` sets `"target_missing": true` on such a repo (absent otherwise), and `--strict` turns the exit status non-zero. `du <REPO_ID>` says that the link does not resolve, `status` shows `TARGET MISSING` instead of `ok` (`"target_missing": true` in `status --json`), and `status <REPO_ID>`, `cache path` and `cache verify` fail with an error naming the link and its target, rather than calling the repo not cached. `cache gc` already skipped every relocated repo, so it never touches one; its preview lists such a repo as `TARGET MISSING` rather than `0 B`. Since the same release a relocated repo is listed whatever its size, so a link to an empty directory shows as a `0 B` row rather than being left out. See [Moving the disk itself](#moving-the-disk-itself).
 
-**Set aside by `cache move`.** Since v0.13.0, bytes in the cache's `.hf-fm-move/` directory (an original kept by `cache move --keep-original`, or what an interrupted move left) are counted by no listing, so `du` and `du --tree` add a line, `Not counted above: 159.05 GiB in <cache>/.hf-fm-move (...)`, and `--json` reports `move_leftover_bytes`, outside `total_bytes`. Both are absent when the directory is empty. A repo that a move cut short left set aside there is not counted as removable: `du` prints a warning naming it and the command that puts it back (`cache move <repo> --back`), the line advises putting it back before deleting anything there, and `--json` lists it under `stranded_moves` (`repo_id`, `repo_type`, `aside`).
+**Set aside by `cache move`.** Since v0.13.0, bytes in the cache's `.hf-fm-move/` directory (an original kept by `cache move --keep-original`, or what an interrupted move left) are counted by no listing, so `du` and `du --tree` add a line, `Not counted above: 159.05 GiB in <cache>/.hf-fm-move (...)`, and `--json` reports `move_leftover_bytes`, outside `total_bytes`. Both are absent when the directory is empty. A repo that a move cut short left set aside there is not counted as removable: `du` prints a warning naming it and the command that puts it back (`cache move <repo> --back`), the line advises putting it back before deleting anything there, and `--json` lists it under `stranded_moves` (`repo_id`, `repo_type`, `aside`). Since v0.14.0 a relink cut short (`cache move --relink`) can leave its new link there, `<folder>.relink`: it holds none of the repo's bytes, the warning says so, and its entry carries `"new_link": true` (absent otherwise); rerunning the relink, or any `cache move` of the repo, renames it into place.
 
 A repo with an in-progress or interrupted download carries a `●` at the end of its row in the `du` listing, explained by a `● = partial downloads` line under the total. Its size includes the download's temp files: hf-fm's `.chunked.part` temp blobs at the full length they are preallocated to (on Windows that is what they occupy, while filesystems that keep the unwritten part sparse, such as ext4, allocate less until the download finishes), and the `.incomplete` files of `hf-hub` / `huggingface_hub` at what they hold so far (marked since v0.12.2). Run `hf-fm status <REPO_ID>` for the per-file progress.
 
@@ -471,6 +471,9 @@ Since `huggingface_hub` 1.32, wherever symlinks are available (Linux, macOS), th
 # Check download status (per-repo or entire cache)
 hf-fm status RWKV/RWKV7-Goose-World3-1.5B-HF
 hf-fm status
+
+# Fail (after the listing) when a cached repo's link does not resolve
+hf-fm status --strict
 
 # Re-evaluate "MISSING" through a preset's glob list — `.gitattributes` and `README.md`
 # read `excluded` instead of `MISSING` for a `--preset safetensors` cache.
@@ -628,6 +631,11 @@ hf-fm cache move mntss/clt-gemma-2-2b-2.5M D:\hf-cache --keep-original
 # Move a repo already moved to another disk, or bring it back into the cache
 hf-fm cache move mntss/clt-gemma-2-2b-2.5M E:\models
 hf-fm cache move mntss/clt-gemma-2-2b-2.5M --back
+
+# Its bytes were copied to E:\hf-cache by other means (robocopy, a new disk):
+# check that copy offline and point the link at it, copying nothing
+hf-fm cache move mntss/clt-gemma-2-2b-2.5M E:\hf-cache --relink --dry-run
+hf-fm cache move mntss/clt-gemma-2-2b-2.5M E:\hf-cache --relink
 ```
 
 ## Cache move flags
@@ -635,6 +643,14 @@ hf-fm cache move mntss/clt-gemma-2-2b-2.5M --back
 Moves one cached repo to another disk and leaves a link to it in the cache (new in v0.13.0), which is how one cache can span several disks: `hf-hub`, `huggingface_hub` and every hf-fm command follow the link. The repo lands in `<DIR>/<folder>` (`D:\hf-cache\models--org--name`), and `<DIR>` is created if missing. Arguments resolve as `cache delete`'s do: a dataset or Space is `datasets/<org>/<name>` or `spaces/<org>/<name>`, and an index prints the repo it resolved to, `--yes` or not.
 
 The preview gives the source and the destination, the bytes and files, the hard links and symlinks kept as they are, what an interrupted run already copied, the destination's free space, and what becomes of the original. The copy is made in `<DIR>/.hf-fm-move/<folder>.partial`. Each file is hashed with SHA-256 as it is copied, flushed to disk, read back and hashed again, and gets its final name, modification time and permissions only when the two digests agree. Hard links inside the repo (what `cache dedupe` makes) stay hard links. When everything is copied, the source is checked again for changes, and the cache entry is swapped for a link: a junction on Windows, which needs no administrator rights or Developer Mode, a symlink elsewhere. The tree is read back through the link, and only then is the original deleted. The result states the source volume's free space before and after.
+
+**The link names the volume (Windows, since v0.14.0).** A junction holds a path, and until v0.14.0 that path began with the drive letter (`D:\hf-cache\models--org--name`): a disk that came back under another letter left the link dangling, and an old disk that took the letter back captured it silently, every check then passing on the wrong bytes. The junction now holds `\\?\Volume{GUID}\hf-cache\models--org--name`, the volume's own name, so it follows the disk under any drive letter (or none) and never leads to another disk; `hf-hub`, `huggingface_hub` and Windows itself follow it. The GUID comes from `%SystemRoot%\System32\mountvol.exe`, which needs no elevation; a volume mounted in a folder is found through that folder. The preview and the result say how the link is written:
+
+```
+  The link names the volume, \\?\Volume{8061e7a2-67ea-4338-9a52-5db11332ee1e}\, so it follows the disk under any drive letter.
+```
+
+Where `mountvol` names no volume, the link holds the drive letter as before, and that line gives the reason instead. Links made before v0.14.0 keep their drive letter until relinked (below). On Linux and macOS a symlink holds the path, as before, and no such line is printed.
 
 What it refuses, before copying anything: a repo with a download in progress or interrupted (a partial download, or a download lock another process holds); a repo holding a link that points outside it, as `huggingface_hub`'s cache-wide blob store makes them, since such a link would dangle once the repo is elsewhere; a destination inside the cache or inside the repo; a `<DIR>/<folder>` that already exists, which is never merged into; a destination without the free space the copy needs; and, on Windows, a destination on a network share (a UNC path, or a drive letter mapped to one), which a junction cannot lead to. Then, before the first byte is copied, a test link is made from the cache to the staging directory and a file is read through it, so a destination the link cannot reach fails at once rather than after the copy. A destination on the source's own volume is allowed, with a note that the move frees nothing there. A FAT32 volume cannot hold a file over 4 GiB, so a copy of a larger one fails partway and keeps what it copied; exFAT has no such limit, and the checks allow for the coarser timestamps of FAT32 and exFAT (not yet tried on such a volume). On Windows, a repo with a file open inside it (a model a program has loaded) cannot be swapped; the error says it is in use, and a rerun resumes.
 
@@ -646,10 +662,15 @@ A blob whose content does not hash to the SHA-256 it is named by is moved as it 
 |------|-------------|---------|
 | `--back` | Bring a repo moved earlier back into the cache, replacing its link; takes no `<DIR>` | off |
 | `--keep-original` | Keep the original instead of deleting it. A repo moved out of the cache keeps it at `<cache>/.hf-fm-move/<folder>`, where `du` reports it apart; a repo moved again, or back, keeps the copy it moved from where it was | off |
+| `--relink` | Point the repo's link at a copy already at `<DIR>/<folder>`, copying nothing (below). Conflicts with `--back` and `--keep-original`. New in v0.14.0 | off |
 | `--yes` | Skip confirmation prompt | off |
 | `--dry-run` | Print what would be copied and changed, without copying, changing or prompting | off |
 
 A repo already behind a link moves again to a new `<DIR>`, and its old copy is deleted (or kept): before deleting it, `cache move` checks it as `cache delete --with-target` does, a directory named like the repo's cache folder holding `blobs/` or `snapshots/`. Moving a repo to the directory it is already in is refused as nothing to do. When the disk that holds moved repos is itself replaced, see [Moving the disk itself](#moving-the-disk-itself).
+
+**`--relink`: a copy already in place (new in v0.14.0).** When a moved repo's bytes were copied to `<DIR>/<folder>` by other means (robocopy, Explorer, `cp`, a restored backup), `--relink` points its link there instead of copying them again. It works on a link that still resolves and on one that no longer does, which a plain `cache move` cannot read from; a repo that is not behind a link is refused, since a relink only points a link elsewhere. Before anything changes, the copy is checked offline: every blob named by a SHA-256 is hashed and must match its name, and every snapshot file of such a blob's length must match one of the names of that length. Git-stored files (`config.json`, `README.md`) carry no SHA-256 name; they are counted as not checked, and `hf-fm cache verify <repo>` checks the whole repo against the Hub. When the old link still resolves, the copy must also hold what it leads to, path for path and length for length: a copy that differs is refused, since the old target may be a stale disk back on its old drive letter (the error says so, and names the first difference). A snapshot link that the outside copy turned into a file of the same length still matches; the result counts such files and points to `cache dedupe`. The copy must be a directory named like the repo's cache folder, holding `blobs/` or `snapshots/`, outside the cache, not on a network share, with no link inside it that leads outside it or nowhere, and with no download into the repo in progress.
+
+The new link is made beside the entry, at `<cache>/.hf-fm-move/<folder>.relink`, read through, and only then put in the entry's place, so a relink cut short leaves either the old link or a new one to rename into place, which the next relink or move of the repo does (`du` warns meanwhile). Nothing is copied, so no free space is needed, and **nothing is deleted**: the old target, when it still resolves, is left where it is, and the result says where. Relinking a repo onto the copy its link already leads to rewrites a link that holds the drive letter so that it names the volume, which is how a link made before v0.14.0 is brought up to date; one already in that form is "nothing to relink". See [Moving the disk itself](#moving-the-disk-itself) for a full run.
 
 ```sh
 # Print snapshot path for shell substitution
@@ -697,9 +718,48 @@ Exit code is non-zero only when at least one file mismatched; `skipped` and `not
 `cache move` moves a repo between disks. Replacing the disk that holds moved repos (copying it to a new one with robocopy, Explorer, `cp` or `rsync`, or restoring a backup) happens outside hf-fm, and two things do not follow the bytes:
 
 - **Hard links.** An outside copy turns each hard link into two files (except `cp -a`, `rsync -H` and other tools that preserve hard links), so a repo `cache dedupe` had deduplicated takes its duplicated bytes back on the new disk. Run `hf-fm cache dedupe` afterwards; `du`'s `DUP` column shows what it can reclaim.
-- **The links in the cache.** A junction or symlink stores a path, drive letter included (`D:\hf-cache\models--gpt2`). Give the new disk the old one's drive letter (or mount it where the old one was) **before** you reconnect the old disk, say in a USB case: otherwise the old disk takes its letter back, every link resolves to the old copy again, and every check passes on the wrong bytes.
+- **The links in the cache.** Each link leads to the old disk, not to the new one. On Windows, a link made by v0.14.0 or later names the old disk's volume, so it dangles once that disk is gone, and follows it if it comes back, under any letter: it never leads to the new disk by accident. A link made before v0.14.0, or a symlink on Linux and macOS, stores a path, drive letter included (`D:\hf-cache\models--gpt2`): until it is relinked, an old disk that takes its letter back, say in a USB case, captures it, every check then passing on the wrong bytes. So relink before you reconnect the old disk, or give the new disk the old one's letter (or mount it where the old one was) and keep the old disk disconnected.
 
-Then check: `hf-fm du` lists no `TARGET MISSING` (or `hf-fm du --strict` exits 0), and `hf-fm cache verify <repo>` hashes each moved repo's files against the Hub (`cache verify` reads through the link, so it reads the new disk). When the old letter cannot be kept, `hf-fm cache delete <repo>` removes only a dangling link, and a new one can be made by hand (`mklink /J <cache>\models--org--name <new path>` on Windows, `ln -s` elsewhere); a command for that, `cache move --relink`, is planned for v0.14.0.
+The links are then pointed at the new disk with `cache move <repo> <DIR> --relink`, one repo at a time, which checks each copy before it changes anything (see [Cache move flags](#cache-move-flags)). With robocopy, a copy of `D:\hf-cache` on a new disk `E:` (keep the default, which copies what a link leads to; `/SL` would copy a link as a link):
+
+```
+robocopy D:\hf-cache E:\hf-cache /E
+```
+
+Then, for each moved repo, a dry run and the relink. Captured from a `--release` build of v0.14.0 on a test cache (`HF_HOME=D:\hf-fm-e2e-cache`), its repo moved to `D:\hf-fm-e2e-old`, copied with robocopy to `D:\hf-fm-e2e-new`, and the old folder renamed away; one volume stands in for the two disks:
+
+```
+$ hf-fm du
+    #  SIZE  REPO                                             FILES
+    1     —  julien-c/dummy-unknown                               —  → \\?\Volume{8061e7a2-67ea-4338-9a52-5db11332ee1e}\hf-fm-e2e-old\models--julien-c--dummy-unknown  TARGET MISSING
+  ─────────────────────────────────────────────────────────────────
+  0 B  total (1 repo, 0 files)
+  → = relocated: the repo's directory is a link to where its bytes are
+  TARGET MISSING = 1 repo is behind a link that does not resolve, so its bytes are not counted above. Its volume is connected, so the directory was deleted, renamed or moved on it; `hf-fm cache move <N> <DIR> --relink` points the link at a copy made elsewhere, and `hf-fm cache delete <N>` removes only the link.
+
+$ hf-fm cache move julien-c/dummy-unknown D:\hf-fm-e2e-new --relink --dry-run
+  Relink julien-c/dummy-unknown  (553.2 KiB, 18 files, already in place)
+    from  \\?\Volume{8061e7a2-67ea-4338-9a52-5db11332ee1e}\hf-fm-e2e-old\models--julien-c--dummy-unknown  (does not resolve)
+    to    D:\hf-fm-e2e-new\models--julien-c--dummy-unknown
+  The link names the volume, \\?\Volume{8061e7a2-67ea-4338-9a52-5db11332ee1e}\, so it follows the disk under any drive letter.
+  Checked first, offline: 6 files (548.6 KiB) hashed against their SHA-256 names; 10 files no SHA-256 name can check.
+  Then D:\hf-fm-e2e-cache\hub\models--julien-c--dummy-unknown is pointed at the copy. Nothing is copied or deleted, so no free space is needed.
+  Dry run: nothing was hashed or changed.
+```
+
+The same command without `--dry-run` asks once, hashes, and reports:
+
+```
+  Checked 6 files (548.6 KiB) in 0.0 s against their SHA-256 names.
+  Not checked: 10 files no SHA-256 name covers, such as git-stored files; `hf-fm cache verify julien-c/dummy-unknown` checks the repo against the Hub.
+  Note: 3 snapshot files hold a separate copy of their blob; `hf-fm cache dedupe julien-c/dummy-unknown` reclaims the space.
+  Relinked: D:\hf-fm-e2e-cache\hub\models--julien-c--dummy-unknown now links to D:\hf-fm-e2e-new\models--julien-c--dummy-unknown.
+  The link names the volume, \\?\Volume{8061e7a2-67ea-4338-9a52-5db11332ee1e}\, so it follows the disk under any drive letter.
+```
+
+Had the old folder still been readable with different contents, the relink would have been refused: `error: the copy at D:\hf-fm-e2e-new\models--julien-c--dummy-unknown differs from D:\hf-fm-e2e-old\models--julien-c--dummy-unknown, where the link of julien-c/dummy-unknown leads now (1 difference, first: snapshots\extra.txt; if D:\hf-fm-e2e-old\models--julien-c--dummy-unknown is a stale copy, as when an old disk takes its drive letter back, disconnect or rename it and run again)`.
+
+Then check: `hf-fm du` lists no `TARGET MISSING` (or `hf-fm du --strict` and `hf-fm status --strict` exit 0), and `hf-fm cache verify <repo>` hashes each moved repo's files against the Hub (`cache verify` reads through the link, so it reads the new disk). Keep a drive letter, any letter, on the new disk if Python reads the cache: `huggingface_hub`'s `scan_cache_dir` and `try_to_load_from_cache` follow a link that names the volume (checked with 1.19.0), as Windows does, but on a volume with no letter at all `scan_cache_dir` drops the repo with a "broken symlink" warning, though `try_to_load_from_cache` still resolves it. `hf-fm cache delete <repo>` removes only a dangling link, for a repo you no longer want.
 
 ## Diff flags
 
@@ -799,6 +859,7 @@ These flags apply to the default download command (`hf-fm <REPO_ID>`). `download
 | `--json` | Output the status report as JSON. All-repos: `{cache_dir,repos:[{repo_id,file_count,size,has_partial,target_missing?}],model_count}`. Per-repo: `{repo_id,revision,commit_hash,cache_path,files:[{filename,state,local_size?,expected_size?}],summary:{total,complete,partial,missing,excluded}}`, where `state` is `complete` / `partial` / `missing` / `excluded`. | off |
 | `--preset` | Re-evaluate which remote files are deliberate skips. Files not matching this preset's glob list (`safetensors`, `gguf`, `npz`, `pth`, `config-only`) are reported as `excluded` instead of `MISSING`. Overrides the value persisted in `.hf-fm-snapshot.json` by `download --preset`. | sidecar value (or none) |
 | `--revision` | Git revision (branch, tag, SHA) | main |
+| `--strict` | Exit non-zero when a listed repo's cache entry is a link that does not resolve (`TARGET MISSING`), after printing the usual output, text or `--json`; the same check as `du --strict`, for the listing of every cached model. With a repo argument it changes nothing: `status <REPO_ID>` already exits non-zero, before asking the Hub, when that repo's link does not resolve. New in v0.14.0 | off |
 | `--token` | Auth token (default: `HF_TOKEN`, else the token file `hf auth login` writes) | — |
 
 ## Info flags
