@@ -7210,7 +7210,9 @@ fn move_progress<'b>(
         cache::MoveEvent::Checking { files, bytes } => {
             if let Some(bar) = bar {
                 bar.set_length(bytes);
-            } else {
+            } else if files > 0 {
+                // EXPLICIT: with nothing to hash, the preview has already said
+                // so, and "Hashing 0 B in 0 files" would read like a failure.
                 println!(
                     "  Hashing {} in {} {} against their SHA-256 names",
                     format_size(bytes),

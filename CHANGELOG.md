@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`cache move --relink` no longer prints "Hashing 0 B in 0 files" when
+  nothing can be checked offline.** In 0.14.0 the preview and the result
+  already said so plainly, but when output is piped, the progress still
+  printed that line, which reads like a failure. It is now printed only when
+  there is something to hash. On Windows without symlink rights this is the
+  common case: a repo downloaded before hf-fm linked copies to their blobs
+  holds plain snapshot files and no blob named by a SHA-256, and
+  `hf-fm cache verify <repo>` checks it against the Hub.
+
 ## [0.14.0] — `cache move --relink`, and links that follow their disk
 
 ### Security

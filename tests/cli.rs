@@ -7402,6 +7402,11 @@ fn cache_move_relink_names_what_it_cannot_check() {
         !stdout.lines().any(|l| l.starts_with("  Checked")),
         "{stdout}"
     );
+    // Not even the one line per file that piped output prints while hashing.
+    assert!(
+        !stdout.lines().any(|l| l.starts_with("  Hashing")),
+        "{stdout}"
+    );
     assert!(
         stdout.lines().any(|l| l
             == "  Not checked: 2 files no SHA-256 name covers, such as git-stored files; \
