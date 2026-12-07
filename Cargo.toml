@@ -1,6 +1,6 @@
 [package]
 name = "hf-fetch-model"
-version = "0.13.1"
+version = "0.14.0"
 edition = "2024"
 rust-version = "1.91"
 description = "Download, inspect and manage HuggingFace models from Rust: multi-connection downloads, tensor-header inspection over HTTP Range (safetensors, GGUF, NPZ, .pth), GPU-fit planning, and a HuggingFace cache you can verify, deduplicate and move across disks."

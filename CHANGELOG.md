@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] — `cache move --relink`, and links that follow their disk
+
 ### Security
 
 - **A floor on `serde_json`: 1.0.157**, in `Cargo.toml` (the runtime and
