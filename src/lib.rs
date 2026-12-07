@@ -2,11 +2,15 @@
 
 //! # hf-fetch-model
 //!
-//! Download, inspect, and compare `HuggingFace` models from Rust.
+//! Download, inspect, and compare `HuggingFace` models from Rust, and manage
+//! the cache they live in.
 //!
 //! An embeddable library for downloading `HuggingFace` model repositories
-//! with maximum throughput, and for reading their tensor metadata without
-//! downloading weights. Wraps [`hf_hub`] and adds repo-level orchestration.
+//! with maximum throughput, for reading their tensor metadata without
+//! downloading weights, and for managing the local cache: verifying it
+//! against the Hub, replacing the duplicated copies Windows leaves with hard
+//! links, and moving a repo to another disk behind a link (see [`cache`]).
+//! Wraps [`hf_hub`] and adds repo-level orchestration.
 //!
 //! ## Quick Start
 //!

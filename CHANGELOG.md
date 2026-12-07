@@ -26,6 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The crate now introduces itself by what sets it apart.** The crates.io
+  description, the README's opening paragraph and the crate docs' first
+  lines named downloading and inspecting only; they now name managing the
+  HuggingFace cache too (verify against the Hub, deduplicate, move across
+  disks); no other Rust or Python tool found deduplicates or relocates
+  that cache (`docs/rust-ecosystem-comparison.md`). The keywords
+  change from `download`, `model`, `machine-learning` to `safetensors`,
+  `gguf`, `cache`, `download` (beside `huggingface`), and the categories
+  gain `command-line-utilities` and `filesystem`. crates.io shows the new
+  metadata from the next publish.
 - **`hypomnesis` requirement raised from 0.2.15 to 0.2.16.** 0.2.16 adds a
   `HypomnesisError::Rocm` variant, and `--check-gpu` now names it ("ROCm SMI
   backend reported: …") instead of falling through to the generic

@@ -6,7 +6,7 @@
 [![Rust](https://img.shields.io/badge/rust-1.91%2B-orange)](https://www.rust-lang.org)
 [![License](https://img.shields.io/crates/l/hf-fetch-model)](LICENSE-MIT)
 
-A Rust library and CLI for downloading and inspecting HuggingFace models. Multi-connection parallel downloads, file filtering, checksum verification, retry — plus remote tensor-header inspection (`.safetensors`, NumPy `.npz`, `.gguf`, PyTorch `.pth`) and structural comparison between models, all without downloading weight data.
+A Rust library and CLI for downloading, inspecting and managing HuggingFace models, and the cache they live in. Multi-connection parallel downloads, file filtering, checksum verification and retry; remote tensor-header inspection (`.safetensors`, NumPy `.npz`, `.gguf`, PyTorch `.pth`), structural comparison and GPU-fit planning, all without downloading weight data; and a cache you can measure, verify against the Hub, deduplicate, and move to another disk while every tool still finds it.
 
 > 🆕 **`0.13.1` keeps a moved repo in sight when its disk goes missing.** A repo that `cache move` put on another disk lives behind a link that names that disk's drive letter. When the maintainer swapped that disk, `hf-fm du` left the two repos behind it out of its listing without a word (71 repos instead of 73), as if they had been deleted. Now it lists such a repo last as `TARGET MISSING`, says its bytes are not counted and what to do, and `du --strict` exits non-zero for scripts; `status`, `cache path` and `cache verify` name the dangling link instead of calling the repo uncached. `cache verify` says `not cached`, not `MISSING`, for files you never downloaded, and the docs gain a checklist for replacing the disk itself. See the [CHANGELOG](CHANGELOG.md).
 
