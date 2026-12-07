@@ -33,6 +33,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   script can now check the cache through either command. With a repo
   argument nothing changes: `status <repo>` already fails, before asking
   the Hub, when that repo's link does not resolve.
+- **Library: relink a repo to a copy already in place, `cache::plan_relink`.**
+  For a repo behind a link, live or dangling, whose bytes were copied by
+  hand (robocopy, Explorer, `cp`) to `<DIR>/<folder>`, `plan_relink` plans
+  pointing the link there and `apply_move` performs it, copying nothing and
+  deleting nothing. The copy is checked offline: every blob named by a
+  SHA-256 is hashed against its name, and every snapshot file of such a
+  blob's length against the names of that length; git-stored files are
+  counted as unchecked. Where the old link still resolves, the copy must
+  also hold what it leads to, so a stale copy back on its old drive letter
+  is refused instead of trusted (a snapshot link that the copy turned into a
+  file of the same length still matches). The new link is made beside the
+  entry and read through before the old one is removed, and a relink cut
+  short is finished by the next relink or move of the repo. New:
+  `MoveKind::Relink`, `MoveRecovery::FinishRelink`, `MoveEvent::Checking`,
+  `MovePlan::{link_target, files_to_hash, bytes_to_hash, unchecked_files}`,
+  `MoveReport::{link_target, hashed_files, hashed_bytes, unchecked_files,
+  flattened_links, duplicated_copies}` and `StrandedMove::new_link`, all on
+  `#[non_exhaustive]` types. The CLI flag follows.
 
 ### Changed
 

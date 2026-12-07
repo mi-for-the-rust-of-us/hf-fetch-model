@@ -10,7 +10,9 @@
 //! link to the copy (a junction on Windows, which needs no privilege; a
 //! symlink on Unix), the link is checked, and the original is dropped or
 //! kept. [`plan_move_back`] does the reverse for a repo already behind a link:
-//! its bytes come back into the cache and replace the link.
+//! its bytes come back into the cache and replace the link. [`plan_relink`]
+//! points a link at a copy of the repo already in place, copying nothing (new
+//! in v0.14.0; see the `relink` module).
 //!
 //! Every intermediate state has a name a later run recognises, so an
 //! interrupted move needs no journal:
@@ -27,6 +29,10 @@
 //!   cache has, which [`stranded_moves`] reports.
 //! - `<cache>/.hf-fm-move/<folder>.drop` is an original being deleted, which
 //!   nothing needs any more.
+//! - `<cache>/.hf-fm-move/<folder>.relink` is the new link a relink makes and
+//!   reads through before it replaces the entry's old one. Found beside the
+//!   entry, it is deleted; found with the entry missing, it was checked
+//!   already, and is renamed onto the entry before anything else.
 //! - `<cache>/.hf-fm-move/<folder>` is an original kept by `keep_original`.
 //!
 //! Hard links inside the repo are kept as hard links (so a repo reclaimed by
@@ -35,6 +41,8 @@
 //! points outside the repo, as `huggingface_hub`'s cache-wide blob store
 //! makes them, would dangle once the repo is elsewhere, so such a repo is
 //! refused.
+
+mod relink;
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -47,6 +55,8 @@ use super::dedupe::{download_lock_held_for, read_full, rename_error};
 use super::{FileId, physical_id, strip_verbatim_prefix};
 use crate::cache_layout::RepoType;
 use crate::error::FetchError;
+
+pub use relink::plan_relink;
 
 /// Name of the directory a move keeps its intermediate and kept directories
 /// in, beside the destination and in the cache root (new in v0.13.0).
@@ -70,6 +80,10 @@ const DROP_SUFFIX: &str = ".drop";
 /// Suffix of the link created and removed to check that the destination's
 /// volume can hold one, inside [`MOVE_DIR_NAME`].
 const PROBE_SUFFIX: &str = ".probe";
+
+/// Suffix of the new link a relink makes and reads through before it
+/// replaces the cache entry's old one, inside [`MOVE_DIR_NAME`].
+const RELINK_SUFFIX: &str = ".relink";
 
 /// Name of the empty file written into the staging directory to probe it:
 /// read through a link to check the link can be followed, then hard-linked to
@@ -110,8 +124,20 @@ pub enum MoveKind {
     /// there is to do; nothing is copied. Either its swap was complete and
     /// its original is left to drop or keep, or (for a move back, or a move to
     /// where the set-aside link already points) putting the set-aside entry
-    /// back is the whole move.
+    /// back is the whole move. For a relink, renaming the new link an
+    /// interrupted relink left into place is the whole relink.
     Finish,
+    /// The repo is behind a link, and a copy of it is already at the
+    /// destination: the link is pointed there, and nothing is copied or
+    /// deleted (new in v0.14.0, from [`plan_relink`]).
+    Relink {
+        /// The directory the link points to now: its canonical path when the
+        /// link resolves, the path the link names when it does not.
+        from: PathBuf,
+        /// Whether the link resolves now. When it does, the copy was compared
+        /// with `from`, which the relink leaves where it is.
+        from_resolves: bool,
+    },
 }
 
 /// What an interrupted earlier move left, which [`apply_move`] deals with
@@ -127,10 +153,14 @@ pub enum MoveRecovery {
     /// The swap was complete and the original was being dropped: the drop
     /// (or the keep) is finished.
     FinishDrop,
+    /// An interrupted relink had checked its new link, made at
+    /// `<cache>/.hf-fm-move/<folder>.relink`, and removed the cache entry's
+    /// old one: the new link is renamed onto the entry (new in v0.14.0).
+    FinishRelink,
 }
 
-/// A checked move of one cached repo, from [`plan_move`] or
-/// [`plan_move_back`], for [`apply_move`] to perform.
+/// A checked move of one cached repo, from [`plan_move`], [`plan_move_back`]
+/// or [`plan_relink`], for [`apply_move`] to perform.
 #[derive(Debug, Clone)]
 #[must_use]
 #[non_exhaustive]
@@ -145,16 +175,18 @@ pub struct MovePlan {
     /// directory or a link.
     pub entry: PathBuf,
     /// The directory the bytes are copied from: the entry itself, or the
-    /// directory its link points to.
+    /// directory its link points to. For a relink, the copy already in place.
     pub source: PathBuf,
     /// The directory the bytes end in: `<DIR>/<folder>`, or the entry for
-    /// [`MoveKind::Back`].
+    /// [`MoveKind::Back`]. For a relink, the copy, as its canonical path.
     pub destination: PathBuf,
     /// The staging directory the copy is made in, on the destination's
-    /// volume.
+    /// volume. A relink copies nothing and never uses it.
     pub staging: PathBuf,
     /// Where the cache entry is set aside during the swap; what an
-    /// interrupted move leaves behind.
+    /// interrupted move leaves behind. For a relink, where the new link is
+    /// made and read through before it replaces the entry's old one
+    /// (`<cache>/.hf-fm-move/<folder>.relink`).
     pub aside: PathBuf,
     /// Whether the destination's parent directory does not exist yet and is
     /// created by [`apply_move`].
@@ -173,6 +205,7 @@ pub struct MovePlan {
     /// Links between the repo's own files, recreated with the same target.
     pub symlinks: usize,
     /// Free space on the destination's volume, in bytes, when it can be read.
+    /// `None` for a relink, which needs none.
     pub available_space: Option<u64>,
     /// Whether the destination is on the source's own volume, where the move
     /// frees nothing.
@@ -183,6 +216,22 @@ pub struct MovePlan {
     /// this plan's, which it does not use: left in place, for a later move to
     /// that destination to resume from, or to delete.
     pub stale_staging: Option<PathBuf>,
+    /// The path the cache entry's link holds once the plan is applied: the
+    /// destination, for a move away and a relink (new in v0.14.0). `None`
+    /// for a move back, which leaves no link, and for [`MoveKind::Finish`].
+    pub link_target: Option<PathBuf>,
+    /// For a relink, the files of the copy its offline check hashes, each
+    /// physical file once: the blobs named by a `SHA256`, and the snapshot
+    /// files of the length of one (new in v0.14.0). `0` for a move.
+    pub files_to_hash: usize,
+    /// Bytes those files hold, which [`apply_move`] reads (new in v0.14.0).
+    pub bytes_to_hash: u64,
+    /// For a relink, the files of the copy its offline check cannot reach
+    /// without reading them: blobs named by a git hash, and snapshot files of
+    /// no `SHA256`-named blob's length (new in v0.14.0). A hashed snapshot
+    /// file can still end unchecked; [`MoveReport::unchecked_files`] has the
+    /// final count. `0` for a move.
+    pub unchecked_files: usize,
     // The cache root.
     cache_dir: PathBuf,
     // The repo's cache folder name (`models--org--model`).
@@ -191,13 +240,20 @@ pub struct MovePlan {
     requested_dir: Option<PathBuf>,
     // The repo's tree, as walked when planned.
     entries: Vec<Entry>,
+    // For a relink, the links of the old target that are files of the
+    // length they resolve to in the copy.
+    flattened_links: usize,
 }
 
 impl MovePlan {
     /// Bytes [`apply_move`] still has to copy: [`bytes`](Self::bytes) less
-    /// [`bytes_staged`](Self::bytes_staged).
+    /// [`bytes_staged`](Self::bytes_staged), and `0` for a relink, which
+    /// copies nothing.
     #[must_use]
     pub const fn bytes_to_copy(&self) -> u64 {
+        if matches!(self.kind, MoveKind::Relink { .. }) {
+            return 0;
+        }
         self.bytes.saturating_sub(self.bytes_staged)
     }
 }
@@ -211,7 +267,8 @@ pub enum MoveOriginal {
         /// The directory that was deleted.
         path: PathBuf,
     },
-    /// It was kept (`keep_original`).
+    /// It was kept: by `keep_original`, or as a relink's old target, which a
+    /// relink never deletes.
     Kept {
         /// Where it is.
         path: PathBuf,
@@ -259,7 +316,31 @@ pub struct MoveReport {
     pub recovered: Option<MoveRecovery>,
     /// What became of the original; `None` when nothing was moved, as when
     /// putting back an entry an interrupted move set aside was the whole move.
+    /// For a relink, [`MoveOriginal::Kept`] names the old target when the old
+    /// link resolved; `None` when it did not.
     pub original: Option<MoveOriginal>,
+    /// The path the cache entry's link now holds, when one was made: by a
+    /// move away or a relink (new in v0.14.0).
+    pub link_target: Option<PathBuf>,
+    /// For a relink, the files its offline check hashed, each physical file
+    /// once (new in v0.14.0).
+    pub hashed_files: usize,
+    /// Bytes those files hold (new in v0.14.0).
+    pub hashed_bytes: u64,
+    /// For a relink, the files no `SHA256` name could check (new in
+    /// v0.14.0): blobs named by a git hash, snapshot files of no hex-named
+    /// blob's length, and those of such a length whose bytes match a blob
+    /// named by a git hash instead. `hf-fm cache verify` checks them against
+    /// the Hub.
+    pub unchecked_files: usize,
+    /// For a relink, the links of the old target that are files of the
+    /// length they resolve to in the copy, as a copy tool that follows links
+    /// leaves them (new in v0.14.0). Counted only when the old link resolved.
+    pub flattened_links: usize,
+    /// For a relink, the snapshot files of the copy that hold a blob's bytes
+    /// as a separate file instead of a link or a hard link to it, which
+    /// [`apply_dedupe`](super::apply_dedupe) reclaims (new in v0.14.0).
+    pub duplicated_copies: usize,
 }
 
 /// A step of [`apply_move_with_progress`], for a progress display.
@@ -274,7 +355,16 @@ pub enum MoveEvent<'a> {
         /// so [`MoveEvent::Progress`] counts to twice this.
         bytes: u64,
     },
-    /// A file is about to be copied, linked, or kept from an earlier run.
+    /// The offline check of a relink starts (new in v0.14.0); nothing is
+    /// copied, and [`MoveEvent::Progress`] counts to `bytes`.
+    Checking {
+        /// Files to hash, each physical file once.
+        files: usize,
+        /// Bytes they hold.
+        bytes: u64,
+    },
+    /// A file is about to be copied, linked, or kept from an earlier run; for
+    /// a relink, hashed.
     File {
         /// 1-based position of the file.
         index: usize,
@@ -285,14 +375,17 @@ pub enum MoveEvent<'a> {
         /// Its length in bytes.
         len: u64,
     },
-    /// Bytes processed so far: copied, plus read back to verify.
+    /// Bytes processed so far: copied, plus read back to verify; for a
+    /// relink, hashed.
     Progress {
         /// Bytes processed so far.
         done: u64,
-        /// Bytes to process in all (twice [`MoveEvent::Started`]'s `bytes`).
+        /// Bytes to process in all: twice [`MoveEvent::Started`]'s `bytes`,
+        /// or for a relink [`MoveEvent::Checking`]'s.
         total: u64,
     },
-    /// The copy is complete and verified; the cache entry is being swapped.
+    /// The copy is complete and verified, or for a relink checked; the cache
+    /// entry is being swapped.
     Swapping,
     /// The original is being deleted.
     Dropping {
@@ -308,6 +401,11 @@ pub enum MoveEvent<'a> {
 /// and not replaced, so no listing of the cache shows the repo, and what was
 /// set aside may be the only copy the cache has. The next `cache move` of the
 /// repo puts it back ([`MoveRecovery::RestoreAside`]).
+///
+/// Or an interrupted relink removed the entry's old link and left the new
+/// one, already checked, in that directory (new in v0.14.0): no listing shows
+/// the repo either, but the link holds none of its bytes. The next `cache
+/// move` of the repo renames it into place ([`MoveRecovery::FinishRelink`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StrandedMove {
@@ -316,8 +414,12 @@ pub struct StrandedMove {
     /// The repository identifier (e.g., `"org/model"`).
     pub repo_id: String,
     /// What was set aside: `<cache>/.hf-fm-move/<folder>.swap`, a directory,
-    /// or a link to where the repo's bytes are.
+    /// or a link to where the repo's bytes are; or the new link of an
+    /// interrupted relink, `<cache>/.hf-fm-move/<folder>.relink`.
     pub aside: PathBuf,
+    /// Whether [`aside`](Self::aside) is the new link of an interrupted
+    /// relink, which is never a copy of the repo's bytes (new in v0.14.0).
+    pub new_link: bool,
 }
 
 /// One entry of a repo's tree, relative to its directory.
@@ -455,10 +557,23 @@ pub fn apply_move(plan: &MovePlan, keep_original: bool) -> Result<MoveReport, Fe
 /// it is. An original that cannot be deleted is reported as
 /// [`MoveOriginal::Left`], and the move still succeeds.
 ///
+/// A [`MoveKind::Relink`] copies nothing and deletes nothing, so
+/// `keep_original` does not apply to it (new in v0.14.0). The relink is
+/// planned again, and each file of the copy that a `SHA256` name can check
+/// is hashed against it; the copy is then walked again and must not have
+/// changed. The new link is made at `<cache>/.hf-fm-move/<folder>.relink`,
+/// and the tree read through it must be the copy's; only then is the old link
+/// removed (never what it pointed at) and the new one renamed onto the entry.
+///
 /// # Errors
 ///
 /// Returns [`FetchError::InvalidArgument`] if the cache changed since the
-/// plan into a different move, or in any of the ways [`plan_move`] refuses.
+/// plan into a different move, or in any of the ways [`plan_move`] (or, for
+/// a relink, [`plan_relink`]) refuses.
+/// Returns [`FetchError::InvalidArgument`] if a file of a relink's copy does
+/// not hash to the `SHA256` it is checked against, if the copy changed while
+/// it was checked, or if a link to it does not read as the copy (the cache
+/// entry is then left as it was).
 /// Returns [`FetchError::InvalidArgument`] if a kept original is in the way
 /// of `keep_original`.
 /// Returns [`FetchError::InvalidArgument`] if an original an interrupted
@@ -485,6 +600,9 @@ pub fn apply_move_with_progress<F>(
 where
     F: FnMut(MoveEvent<'_>),
 {
+    if matches!(plan.kind, MoveKind::Relink { .. }) {
+        return relink::apply_relink(plan, &mut on_event);
+    }
     let mut report = MoveReport {
         recovered: plan.recovery,
         ..MoveReport::default()
@@ -517,8 +635,18 @@ where
                 }
             });
         }
+        Some(MoveRecovery::FinishRelink) => relink::finish_relink(
+            &plan.entry,
+            &move_dir_child(&plan.cache_dir, &plan.folder, RELINK_SUFFIX),
+        )?,
         None => {}
     }
+    // A new link an interrupted relink made beside the entry: nothing needs
+    // it, and a move leaves the name alone when it is anything else.
+    let _ = relink::clear_stale_relink(
+        &plan.entry,
+        &move_dir_child(&plan.cache_dir, &plan.folder, RELINK_SUFFIX),
+    );
     // A swap needs the aside's name free.
     if plan.kind != MoveKind::Finish && std::fs::symlink_metadata(&plan.aside).is_ok() {
         let reason = match &report.original {
@@ -583,6 +711,8 @@ where
     on_event(MoveEvent::Swapping);
     swap(&fresh)?;
     check_swapped(&fresh, &staged)?;
+    // BORROW: explicit .clone_from() for owned Option<PathBuf>
+    report.link_target.clone_from(&fresh.link_target);
     report.original = Some(settle_aside(&fresh, keep_original, &mut on_event));
     // The move directories, once empty; one holding a kept original stays.
     for move_dir in [fresh.staging.parent(), fresh.aside.parent()]
@@ -654,6 +784,9 @@ fn stranded_in(cache_dir: &Path) -> Result<Vec<StrandedMove>, FetchError> {
     let stranded = names
         .iter()
         .filter_map(|name| {
+            if let Some(folder) = name.strip_suffix(RELINK_SUFFIX) {
+                return stranded_relink(cache_dir, &move_dir, folder, name);
+            }
             let folder = name.strip_suffix(ASIDE_SUFFIX)?;
             let (repo_type, repo_id) = crate::cache_layout::parse_repo_folder_name(folder)?;
             let entry = cache_dir.join(folder);
@@ -667,10 +800,31 @@ fn stranded_in(cache_dir: &Path) -> Result<Vec<StrandedMove>, FetchError> {
                 repo_type,
                 repo_id,
                 aside,
+                new_link: false,
             })
         })
         .collect();
     Ok(stranded)
+}
+
+/// The repo an interrupted relink left out of the cache, for
+/// [`stranded_in`]: its new link, `name` in `move_dir`, is there and its
+/// cache entry, `folder` in `cache_dir`, is not. `None` otherwise, as when the
+/// entry is still in place beside a new link that nothing needs.
+fn stranded_relink(
+    cache_dir: &Path,
+    move_dir: &Path,
+    folder: &str,
+    name: &str,
+) -> Option<StrandedMove> {
+    let (repo_type, repo_id) = crate::cache_layout::parse_repo_folder_name(folder)?;
+    let aside = move_dir.join(name);
+    relink::relink_recovery(&cache_dir.join(folder), &aside).map(|_| StrandedMove {
+        repo_type,
+        repo_id,
+        aside,
+        new_link: true,
+    })
 }
 
 /// What an interrupted move left for the repo whose cache entry is `entry`
@@ -722,7 +876,7 @@ fn recovery_state(
         )));
     }
     // `junction::create` makes the directory, then turns it into a link.
-    if meta.is_dir() && std::fs::read_dir(entry).is_ok_and(|mut d| d.next().is_none()) {
+    if meta.is_dir() && is_empty_dir(entry) {
         return Ok(Some(MoveRecovery::RestoreAside));
     }
     Err(FetchError::InvalidArgument(format!(
@@ -748,6 +902,12 @@ fn holds_repo(dir: &Path) -> bool {
     std::fs::metadata(dir).is_ok_and(|m| m.is_dir())
         && (crate::cache_layout::blobs_dir(dir).is_dir()
             || crate::cache_layout::snapshots_dir(dir).is_dir())
+}
+
+/// Whether `dir` is a directory with nothing in it, as `junction::create`
+/// leaves one when it stops short.
+fn is_empty_dir(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_none())
 }
 
 /// Where `keep_original` keeps an original that was a directory in the cache.
@@ -779,8 +939,11 @@ fn plan_in(
     let aside = move_dir_child(cache_dir, &folder, ASIDE_SUFFIX);
 
     // What an interrupted move left: the entry set aside, and either not
-    // replaced (put it back) or replaced (finish the drop).
-    let recovery = recovery_state(&entry, &aside, &address)?;
+    // replaced (put it back) or replaced (finish the drop). Or what an
+    // interrupted relink left: its new link, checked, and no entry.
+    let relink = move_dir_child(cache_dir, &folder, RELINK_SUFFIX);
+    let recovery = recovery_state(&entry, &aside, &address)?
+        .or_else(|| relink::relink_recovery(&entry, &relink));
     // The files a swap cut short had staged, when its link names them.
     let interrupted_staging = if recovery == Some(MoveRecovery::RestoreAside) {
         link_destination(&entry)
@@ -792,11 +955,12 @@ fn plan_in(
     } else {
         None
     };
-    // The entry as it is, or as it is once the aside is put back.
-    let current = if recovery == Some(MoveRecovery::RestoreAside) {
-        &aside
-    } else {
-        &entry
+    // The entry as it is, or as it is once the aside is put back, or the
+    // relink's new link renamed into place.
+    let current = match recovery {
+        Some(MoveRecovery::RestoreAside) => &aside,
+        Some(MoveRecovery::FinishRelink) => &relink,
+        Some(MoveRecovery::FinishDrop) | None => &entry,
     };
     let current_meta = std::fs::symlink_metadata(current).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -874,6 +1038,9 @@ fn plan_in(
             .map_or_else(|| cache_dir.to_path_buf(), Path::to_path_buf)
     };
     let staging = move_dir_child(&staging_parent, &folder, STAGING_SUFFIX);
+    // BORROW: explicit .clone() for owned PathBuf
+    let link_target = matches!(kind, MoveKind::Relocate | MoveKind::MoveAgain { .. })
+        .then(|| destination.clone());
 
     let mut plan = MovePlan {
         repo_type,
@@ -895,11 +1062,16 @@ fn plan_in(
         same_volume: false,
         recovery,
         stale_staging: None,
+        link_target,
+        files_to_hash: 0,
+        bytes_to_hash: 0,
+        unchecked_files: 0,
         // BORROW: explicit .to_path_buf() for owned PathBuf
         cache_dir: cache_dir.to_path_buf(),
         folder,
         requested_dir: dir.map(Path::to_path_buf),
         entries: Vec::new(),
+        flattened_links: 0,
     };
     plan.stale_staging = interrupted_staging.filter(|staging| !same_dir(staging, &plan.staging));
     if plan.kind == MoveKind::Finish {
@@ -1004,25 +1176,28 @@ fn check_destination(
             staging_parent.display()
         )));
     }
-    let inside = |outer: &Path| {
-        std::fs::canonicalize(outer)
-            .map(strip_verbatim_prefix)
-            .is_ok_and(|outer| staging_parent.starts_with(outer))
-    };
-    if inside(&plan.cache_dir) {
+    if is_inside(staging_parent, &plan.cache_dir) {
         return Err(FetchError::InvalidArgument(format!(
             "{} is inside the cache (choose a directory outside {})",
             staging_parent.display(),
             plan.cache_dir.display()
         )));
     }
-    if inside(walk_from) {
+    if is_inside(staging_parent, walk_from) {
         return Err(FetchError::InvalidArgument(format!(
             "{} is inside {address} itself (choose a directory outside it)",
             staging_parent.display()
         )));
     }
     Ok(())
+}
+
+/// Whether `path`, a canonical path, is `outer` or inside it, once `outer`
+/// is made canonical too; `false` when `outer` cannot be resolved.
+fn is_inside(path: &Path, outer: &Path) -> bool {
+    std::fs::canonicalize(outer)
+        .map(strip_verbatim_prefix)
+        .is_ok_and(|outer| path.starts_with(outer))
 }
 
 /// Whether `path` names a network share: a UNC path (`\\server\share`), as
@@ -1565,16 +1740,47 @@ fn one_physical_file(a: &Path, b: &Path) -> bool {
 /// Whether `rel` is a blob (`blobs/<name>`) named by a `SHA256` that is not
 /// `digest`.
 fn blob_name_mismatch(rel: &Path, digest: &str) -> bool {
+    blob_name(rel).is_some_and(|name| super::is_sha256_hex(name) && name != digest)
+}
+
+/// The name of the blob at `rel` (relative to the repo directory) when it is
+/// one, `blobs/<name>`; `None` for any other path.
+fn blob_name(rel: &Path) -> Option<&str> {
     let mut components = rel.components();
     let (Some(Component::Normal(dir)), Some(Component::Normal(name)), None) =
         (components.next(), components.next(), components.next())
     else {
-        return false;
+        return None;
     };
-    dir == "blobs"
-        && name
-            .to_str()
-            .is_some_and(|name| super::is_sha256_hex(name) && name != digest)
+    if dir == "blobs" { name.to_str() } else { None }
+}
+
+/// Hashes the file at `path` with `SHA256`, in blocks of `buf`'s length,
+/// telling `on_bytes` every block read. Returns the digest, in lowercase hex.
+fn hash_file<P>(path: &Path, buf: &mut [u8], mut on_bytes: P) -> Result<String, FetchError>
+where
+    P: FnMut(u64),
+{
+    let io = |e: std::io::Error| FetchError::Io {
+        // BORROW: explicit .to_path_buf() for owned PathBuf
+        path: path.to_path_buf(),
+        source: e,
+    };
+    let mut file = std::fs::File::open(path).map_err(io)?;
+    let mut hasher = Sha256::new();
+    // EXPLICIT: streams blocks until the end of the file, feeding the hasher
+    loop {
+        let n = read_full(&mut file, buf).map_err(io)?;
+        let Some(block) = buf.get(..n) else { break };
+        if block.is_empty() {
+            break;
+        }
+        hasher.update(block);
+        // CAST: usize → u64, a buffer length always fits
+        #[allow(clippy::as_conversions)]
+        on_bytes(n as u64);
+    }
+    Ok(crate::checksum::lower_hex(&hasher.finalize()))
 }
 
 /// Copies `src` to `dst` through a temporary name beside it, hashing the bytes
@@ -1628,22 +1834,7 @@ where
     drop(output);
     let source_digest = crate::checksum::lower_hex(&hasher.finalize());
 
-    let mut readback = std::fs::File::open(&temp).map_err(|e| io(&temp, e))?;
-    let mut hasher = Sha256::new();
-    // EXPLICIT: streams blocks until the end of the file, feeding the hasher
-    loop {
-        let n = read_full(&mut readback, buf).map_err(|e| io(&temp, e))?;
-        let Some(block) = buf.get(..n) else { break };
-        if block.is_empty() {
-            break;
-        }
-        hasher.update(block);
-        // CAST: usize → u64, a buffer length always fits
-        #[allow(clippy::as_conversions)]
-        on_bytes(n as u64);
-    }
-    drop(readback);
-    let copy_digest = crate::checksum::lower_hex(&hasher.finalize());
+    let copy_digest = hash_file(&temp, buf, &mut on_bytes)?;
     if copy_digest != source_digest {
         let _ = std::fs::remove_file(&temp);
         return Err(FetchError::Checksum {
@@ -2021,17 +2212,17 @@ mod tests {
     use super::*;
 
     /// Name of the fixture repo's cache folder.
-    const FOLDER: &str = "models--org--model";
+    pub(super) const FOLDER: &str = "models--org--model";
 
     /// A temp root holding `cache/` with one repo, `models--org--model`, and
     /// the path of a destination directory that does not exist yet.
-    struct Fixture {
+    pub(super) struct Fixture {
         _tmp: tempfile::TempDir,
-        cache: PathBuf,
-        dest: PathBuf,
-        repo: PathBuf,
-        blob: PathBuf,
-        content: Vec<u8>,
+        pub(super) cache: PathBuf,
+        pub(super) dest: PathBuf,
+        pub(super) repo: PathBuf,
+        pub(super) blob: PathBuf,
+        pub(super) content: Vec<u8>,
     }
 
     /// Bytes longer than one copy block, so the copy loop runs more than once.
@@ -2040,13 +2231,13 @@ mod tests {
         (0..COPY_BLOCK + 4097).map(|i| (i % 251) as u8).collect()
     }
 
-    fn sha256_hex(bytes: &[u8]) -> String {
+    pub(super) fn sha256_hex(bytes: &[u8]) -> String {
         crate::checksum::lower_hex(&Sha256::digest(bytes))
     }
 
     /// The fixture: a blob named by its `SHA256`, a snapshot copy of it, a
     /// small git-stored file, and `refs/main`.
-    fn fixture() -> Fixture {
+    pub(super) fn fixture() -> Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let cache = tmp.path().join("cache");
         let dest = tmp.path().join("dest");
@@ -2072,7 +2263,7 @@ mod tests {
         }
     }
 
-    fn plan(f: &Fixture, dir: &Path) -> Result<MovePlan, FetchError> {
+    pub(super) fn plan(f: &Fixture, dir: &Path) -> Result<MovePlan, FetchError> {
         plan_in(&f.cache, RepoType::Model, "org/model", Some(dir))
     }
 
@@ -2082,7 +2273,7 @@ mod tests {
 
     /// Every file under `root` (following `root` itself), relative path to
     /// bytes, links read as their target.
-    fn contents(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    pub(super) fn contents(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         walk(root)
             .unwrap()
             .into_iter()
@@ -2113,7 +2304,7 @@ mod tests {
 
     /// Creates a file symlink, or returns `false` where the platform refuses
     /// one (Windows without Developer Mode); CI runs these for real.
-    fn try_symlink(target: &Path, link: &Path) -> bool {
+    pub(super) fn try_symlink(target: &Path, link: &Path) -> bool {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(target, link).is_ok()
@@ -2131,7 +2322,7 @@ mod tests {
 
     /// A relative path built from components, so it carries the native
     /// separator (Windows cannot follow a symlink target written with `/`).
-    fn rel(parts: &[&str]) -> PathBuf {
+    pub(super) fn rel(parts: &[&str]) -> PathBuf {
         parts.iter().collect()
     }
 
@@ -2567,6 +2758,7 @@ mod tests {
                 repo_id: "org/model".to_owned(),
                 // BORROW: explicit .clone() for owned PathBuf
                 aside: aside.clone(),
+                new_link: false,
             }],
             "what `du` warns about"
         );
@@ -2840,7 +3032,7 @@ mod tests {
             MoveEvent::File { .. } => files += 1,
             MoveEvent::Progress { done, total } => last = (done, total),
             MoveEvent::Swapping => swapped = true,
-            MoveEvent::Dropping { .. } => {}
+            MoveEvent::Checking { .. } | MoveEvent::Dropping { .. } => {}
         })
         .unwrap();
         assert_eq!(started, Some(p.bytes));

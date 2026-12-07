@@ -6790,6 +6790,18 @@ fn run_cache_move(repo_arg: &str, dir: Option<&Path>, flags: MoveFlags) -> Resul
         cache::MoveEvent::Dropping { path } => {
             println!("  Deleting the original at {} ...", path.display());
         }
+        cache::MoveEvent::Checking { files, bytes } => {
+            if let Some(bar) = &bar {
+                bar.set_length(bytes);
+            } else {
+                println!(
+                    "  Hashing {} in {} {} against their SHA-256 names",
+                    format_size(bytes),
+                    files,
+                    pluralize(files, "file", "files")
+                );
+            }
+        }
         // EXPLICIT: future MoveEvent variants are not displayed
         _ => {}
     };
@@ -6805,6 +6817,9 @@ fn run_cache_move(repo_arg: &str, dir: Option<&Path>, flags: MoveFlags) -> Resul
                 "put back the cache entry an interrupted move set aside"
             }
             cache::MoveRecovery::FinishDrop => "finished an interrupted move's last step",
+            cache::MoveRecovery::FinishRelink => {
+                "renamed into place the new link an interrupted relink left"
+            }
             // EXPLICIT: a future recovery is still reported, without detail
             _ => "dealt with what an interrupted move left",
         };
