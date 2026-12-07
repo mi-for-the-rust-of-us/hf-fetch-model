@@ -896,7 +896,8 @@ enum CacheCommands {
     /// or kept under `<cache>/.hf-fm-move/` with `--keep-original`. Tools
     /// that read the cache follow the link. An interrupted move resumes where
     /// it stopped when run again. A repo already moved moves again to a new
-    /// `<DIR>`; `--back` brings it back into the cache. A numeric index is the
+    /// `<DIR>`; `--back` brings it back into the cache; `--relink` points its
+    /// link at a copy already at `<DIR>/<folder>`. A numeric index is the
     /// `#` of the last `du`, and the repo it resolved to is printed, `--yes`
     /// or not. A dataset or Space is addressed behind its Hub prefix
     /// (`datasets/org/name`, `spaces/org/name`).
@@ -920,6 +921,17 @@ enum CacheCommands {
         /// moved again or back keeps the copy it moved from where it was.
         #[arg(long)]
         keep_original: bool,
+
+        /// Point the repo's link at a copy already at `<DIR>/<folder>`, copying nothing.
+        ///
+        /// For a repo behind a link, live or dangling, whose bytes were copied
+        /// there by other means (robocopy, Explorer, `cp`), as after moving to
+        /// a new disk. Every file a SHA-256 name can check is hashed first,
+        /// offline; a copy that differs from what a live link leads to is
+        /// refused, since that may be a stale copy back on its old drive
+        /// letter. Nothing is deleted.
+        #[arg(long, conflicts_with_all = ["back", "keep_original"])]
+        relink: bool,
 
         /// Skip confirmation prompt.
         #[arg(long)]
@@ -1462,18 +1474,27 @@ fn run(cli: Cli) -> Result<(), FetchError> {
                 dir,
                 back: _,
                 keep_original,
+                relink,
                 yes,
                 dry_run,
-            } => run_cache_move(
-                // BORROW: explicit .as_str() instead of Deref coercion
-                repo_id.as_str(),
-                dir.as_deref(),
-                MoveFlags {
+            } => {
+                let flags = MoveFlags {
                     keep_original,
                     yes,
                     dry_run,
-                },
-            ),
+                };
+                match (relink, dir.as_deref()) {
+                    // BORROW: explicit .as_str() instead of Deref coercion
+                    (true, Some(dir)) => run_cache_relink(repo_id.as_str(), dir, flags),
+                    // `--relink` conflicts with `--back`, so clap requires `<DIR>`.
+                    (true, None) => Err(FetchError::InvalidArgument(
+                        // BORROW: explicit .to_owned() for &str → owned String
+                        "--relink needs the directory that holds the copy".to_owned(),
+                    )),
+                    // BORROW: explicit .as_str() instead of Deref coercion
+                    (false, dir) => run_cache_move(repo_id.as_str(), dir, flags),
+                }
+            }
             // BORROW: explicit .as_str()/.as_deref() for owned → borrowed conversions
             CacheCommands::Path { repo_id, revision } => {
                 let resolved = resolve_du_arg(repo_id.as_str())?;
@@ -4883,7 +4904,9 @@ struct DuJson {
     /// Repos an interrupted move left out of the cache, set aside in
     /// `.hf-fm-move/` and not put back: what each names may be the only copy
     /// the cache has, and the next `cache move` of the repo restores it (new
-    /// in v0.13.0). Omitted when there are none.
+    /// in v0.13.0). Since v0.14.0 also a repo whose relink was cut short
+    /// after its old link was removed (`new_link`). Omitted when there are
+    /// none.
     #[serde(skip_serializing_if = "Option::is_none")]
     stranded_moves: Option<Vec<StrandedMoveJson>>,
 }
@@ -4895,8 +4918,13 @@ struct StrandedMoveJson {
     repo_id: String,
     /// `"model"`, `"dataset"` or `"space"`.
     repo_type: &'static str,
-    /// What was set aside: `<cache>/.hf-fm-move/<folder>.swap`.
+    /// What was set aside: `<cache>/.hf-fm-move/<folder>.swap`; or, with
+    /// `new_link`, `<cache>/.hf-fm-move/<folder>.relink`.
     aside: String,
+    /// `true` when `aside` is the new link an interrupted relink left, which
+    /// holds none of the repo's bytes (new in v0.14.0). Omitted otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    new_link: bool,
 }
 
 /// Top-level shape for `du <repo> --json` (per-file drill-down).
@@ -6710,8 +6738,6 @@ fn print_move_original(original: Option<&cache::MoveOriginal>) {
 // EXPLICIT: sequential pipeline (resolve, plan, preview, confirm, copy, report); splitting it hides the flow
 #[allow(clippy::too_many_lines)]
 fn run_cache_move(repo_arg: &str, dir: Option<&Path>, flags: MoveFlags) -> Result<(), FetchError> {
-    use indicatif::{ProgressBar, ProgressStyle};
-
     let (repo_type, repo_id) = resolve_move_arg(repo_arg)?;
     // BORROW: explicit .as_str() instead of Deref coercion
     let plan = match dir {
@@ -6737,94 +6763,21 @@ fn run_cache_move(repo_arg: &str, dir: Option<&Path>, flags: MoveFlags) -> Resul
         .map_or_else(|| plan.source.clone(), Path::to_path_buf);
     let free_before = volume_free(&freed_volume);
 
-    let bar = std::io::stderr().is_terminal().then(|| {
-        let bar = ProgressBar::new(0);
-        let style = ProgressStyle::with_template(
-            "  {bar:30} {bytes}/{total_bytes}  {bytes_per_sec}  {msg}",
-        )
-        .unwrap_or_else(|_| ProgressStyle::default_bar());
-        bar.set_style(style);
-        bar
-    });
+    let bar = move_progress_bar();
     let started = Instant::now();
-    let on_event = |event: cache::MoveEvent<'_>| match event {
-        cache::MoveEvent::Started { files, bytes } => {
-            if let Some(bar) = &bar {
-                bar.set_length(bytes.saturating_mul(2));
-            } else {
-                println!(
-                    "  Copying {} in {} {} (each read back to verify)",
-                    format_size(bytes),
-                    files,
-                    pluralize(files, "file", "files")
-                );
-            }
-        }
-        cache::MoveEvent::File {
-            index,
-            total,
-            path,
-            len,
-        } => {
-            let line = format!(
-                "[{index}/{total}] {} ({})",
-                path.display(),
-                format_size(len)
-            );
-            match &bar {
-                Some(bar) => bar.set_message(line),
-                None => println!("  {line}"),
-            }
-        }
-        cache::MoveEvent::Progress { done, .. } => {
-            if let Some(bar) = &bar {
-                bar.set_position(done);
-            }
-        }
-        cache::MoveEvent::Swapping => {
-            if let Some(bar) = &bar {
-                bar.finish_and_clear();
-            }
-            println!("  Copied and verified; swapping the cache entry.");
-        }
-        cache::MoveEvent::Dropping { path } => {
-            println!("  Deleting the original at {} ...", path.display());
-        }
-        cache::MoveEvent::Checking { files, bytes } => {
-            if let Some(bar) = &bar {
-                bar.set_length(bytes);
-            } else {
-                println!(
-                    "  Hashing {} in {} {} against their SHA-256 names",
-                    format_size(bytes),
-                    files,
-                    pluralize(files, "file", "files")
-                );
-            }
-        }
-        // EXPLICIT: future MoveEvent variants are not displayed
-        _ => {}
-    };
-    let result = cache::apply_move_with_progress(&plan, flags.keep_original, on_event);
+    let result = cache::apply_move_with_progress(
+        &plan,
+        flags.keep_original,
+        move_progress(
+            bar.as_ref(),
+            "  Copied and verified; swapping the cache entry.",
+        ),
+    );
     if let Some(bar) = &bar {
         bar.finish_and_clear();
     }
     let report = result?;
-
-    if let Some(recovered) = report.recovered {
-        let what = match recovered {
-            cache::MoveRecovery::RestoreAside => {
-                "put back the cache entry an interrupted move set aside"
-            }
-            cache::MoveRecovery::FinishDrop => "finished an interrupted move's last step",
-            cache::MoveRecovery::FinishRelink => {
-                "renamed into place the new link an interrupted relink left"
-            }
-            // EXPLICIT: a future recovery is still reported, without detail
-            _ => "dealt with what an interrupted move left",
-        };
-        println!("  Recovered: {what}.");
-    }
+    print_move_recovered(report.recovered);
     if plan.kind == cache::MoveKind::Finish
         && report.recovered == Some(cache::MoveRecovery::RestoreAside)
     {
@@ -6896,6 +6849,284 @@ fn run_cache_move(repo_arg: &str, dir: Option<&Path>, flags: MoveFlags) -> Resul
     Ok(())
 }
 
+/// Prints the `cache move --relink` preview for `plan`: the old target and
+/// whether it resolves, the new one, what the offline check hashes, and that
+/// nothing is copied or deleted.
+fn print_relink_preview(plan: &cache::MovePlan) {
+    // BORROW: explicit .as_str() instead of Deref coercion
+    let address = plan.repo_type.address(plan.repo_id.as_str());
+    let finish = plan.kind == cache::MoveKind::Finish;
+    if plan.recovery == Some(cache::MoveRecovery::FinishRelink) {
+        println!(
+            "  An interrupted relink left its new link at {}: it is renamed into place{}.",
+            plan.aside.display(),
+            if finish {
+                ", which is the whole relink"
+            } else {
+                " first"
+            }
+        );
+    }
+    let cache::MoveKind::Relink {
+        from,
+        from_resolves,
+    } = &plan.kind
+    else {
+        return;
+    };
+    println!(
+        "  Relink {address}  ({}, {} {}, already in place)",
+        format_size(plan.bytes),
+        plan.files,
+        pluralize(plan.files, "file", "files")
+    );
+    let state = if *from_resolves {
+        "resolves, and the copy matches it file for file"
+    } else {
+        "does not resolve"
+    };
+    println!("    from  {}  ({state})", from.display());
+    println!(
+        "    to    {}",
+        plan.link_target
+            .as_deref()
+            .unwrap_or(&plan.destination)
+            .display()
+    );
+    let unchecked = if plan.unchecked_files > 0 {
+        format!(
+            "; {} {} no SHA-256 name can check",
+            plan.unchecked_files,
+            pluralize(plan.unchecked_files, "file", "files")
+        )
+    } else {
+        String::new()
+    };
+    println!(
+        "  Checked first, offline: {} {} ({}) hashed against their SHA-256 names{unchecked}.",
+        plan.files_to_hash,
+        pluralize(plan.files_to_hash, "file", "files"),
+        format_size(plan.bytes_to_hash)
+    );
+    println!(
+        "  Then {} is pointed at the copy. Nothing is copied or deleted, so no free space is needed{}.",
+        plan.entry.display(),
+        if *from_resolves {
+            ", and the old target is left where it is"
+        } else {
+            ""
+        }
+    );
+}
+
+/// Points a cached repo's link at a copy already at `<dir>/<folder>`
+/// (`cache move --relink`, new in v0.14.0).
+///
+/// Plans first and prints the plan; `--dry-run` stops there. Otherwise it
+/// prompts once, unless `--yes`, then hashes what the offline check can
+/// check, with a progress bar on a terminal (a line per file otherwise),
+/// points the link at the copy, and reports what it checked, what it could
+/// not, and the duplicated copies `cache dedupe` would reclaim.
+///
+/// # Errors
+///
+/// Returns [`FetchError::InvalidArgument`] if the argument resolves to no
+/// cached repo, or the relink is refused: by [`cache::plan_relink`] before
+/// anything is read, or by [`cache::apply_move_with_progress`] while it runs.
+/// Returns [`FetchError::Io`] on a filesystem failure.
+fn run_cache_relink(repo_arg: &str, dir: &Path, flags: MoveFlags) -> Result<(), FetchError> {
+    let (repo_type, repo_id) = resolve_move_arg(repo_arg)?;
+    // BORROW: explicit .as_str() instead of Deref coercion
+    let address = repo_type.address(repo_id.as_str());
+    // BORROW: explicit .as_str() instead of Deref coercion
+    let plan = cache::plan_relink(repo_type, repo_id.as_str(), dir)?;
+    print_relink_preview(&plan);
+
+    if flags.dry_run {
+        println!("  Dry run: nothing was hashed or changed.");
+        return Ok(());
+    }
+    if !flags.yes && !confirm_prompt("  Relink? [y/N]") {
+        println!("  Aborted.");
+        return Ok(());
+    }
+
+    let bar = move_progress_bar();
+    let started = Instant::now();
+    let result = cache::apply_move_with_progress(
+        &plan,
+        false,
+        move_progress(bar.as_ref(), "  Checked; swapping the link."),
+    );
+    if let Some(bar) = &bar {
+        bar.finish_and_clear();
+    }
+    let report = result?;
+    print_move_recovered(report.recovered);
+
+    if plan.kind != cache::MoveKind::Finish {
+        println!(
+            "  Checked {} {} ({}) in {} against their SHA-256 names.",
+            report.hashed_files,
+            pluralize(report.hashed_files, "file", "files"),
+            format_size(report.hashed_bytes),
+            format_elapsed(started.elapsed())
+        );
+        if report.unchecked_files > 0 {
+            println!(
+                "  Not checked: {} {} no SHA-256 name covers, such as git-stored files; \
+                 `hf-fm cache verify {address}` checks the repo against the Hub.",
+                report.unchecked_files,
+                pluralize(report.unchecked_files, "file", "files")
+            );
+        }
+        print_relink_duplicates(&report, &address);
+    }
+    // BORROW: explicit .clone() for owned PathBuf
+    let target = cache::relocated_target(&plan.entry).unwrap_or_else(|| plan.destination.clone());
+    println!(
+        "  Relinked: {} now links to {}.",
+        plan.entry.display(),
+        target.display()
+    );
+    if let Some(cache::MoveOriginal::Kept { path }) = &report.original {
+        println!(
+            "  The old target is left at {} (a relink deletes nothing).",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// Prints the note on the copy's duplicated copies, when it holds any: the
+/// snapshot files that are separate copies of their blob, which an outside
+/// copy leaves (it flattens hard links, and a tool that follows links turns
+/// a snapshot link into a file).
+fn print_relink_duplicates(report: &cache::MoveReport, address: &str) {
+    let n = report.duplicated_copies;
+    if n == 0 {
+        return;
+    }
+    let flattened = if report.flattened_links > 0 {
+        format!(
+            " ({} of them {} in the old target)",
+            report.flattened_links,
+            pluralize(report.flattened_links, "was a link", "were links")
+        )
+    } else {
+        String::new()
+    };
+    println!(
+        "  Note: {n} snapshot {} a separate copy of {} blob{flattened}; \
+         `hf-fm cache dedupe {address}` reclaims the space.",
+        pluralize(n, "file holds", "files hold"),
+        pluralize(n, "its", "their")
+    );
+}
+
+/// The progress bar `cache move` draws on a terminal, or `None` when stderr
+/// is not one, where [`move_progress`] prints a line per step instead.
+fn move_progress_bar() -> Option<indicatif::ProgressBar> {
+    use indicatif::{ProgressBar, ProgressStyle};
+
+    std::io::stderr().is_terminal().then(|| {
+        let bar = ProgressBar::new(0);
+        let style = ProgressStyle::with_template(
+            "  {bar:30} {bytes}/{total_bytes}  {bytes_per_sec}  {msg}",
+        )
+        .unwrap_or_else(|_| ProgressStyle::default_bar());
+        bar.set_style(style);
+        bar
+    })
+}
+
+/// The progress display of `cache move` and `cache move --relink`: on `bar`,
+/// or a line per step without one. `swapping` is printed when the cache entry
+/// is swapped.
+fn move_progress<'b>(
+    bar: Option<&'b indicatif::ProgressBar>,
+    swapping: &'b str,
+) -> impl FnMut(cache::MoveEvent<'_>) + 'b {
+    move |event: cache::MoveEvent<'_>| match event {
+        cache::MoveEvent::Started { files, bytes } => {
+            if let Some(bar) = bar {
+                bar.set_length(bytes.saturating_mul(2));
+            } else {
+                println!(
+                    "  Copying {} in {} {} (each read back to verify)",
+                    format_size(bytes),
+                    files,
+                    pluralize(files, "file", "files")
+                );
+            }
+        }
+        cache::MoveEvent::File {
+            index,
+            total,
+            path,
+            len,
+        } => {
+            let line = format!(
+                "[{index}/{total}] {} ({})",
+                path.display(),
+                format_size(len)
+            );
+            match bar {
+                Some(bar) => bar.set_message(line),
+                None => println!("  {line}"),
+            }
+        }
+        cache::MoveEvent::Progress { done, .. } => {
+            if let Some(bar) = bar {
+                bar.set_position(done);
+            }
+        }
+        cache::MoveEvent::Swapping => {
+            if let Some(bar) = bar {
+                bar.finish_and_clear();
+            }
+            println!("{swapping}");
+        }
+        cache::MoveEvent::Dropping { path } => {
+            println!("  Deleting the original at {} ...", path.display());
+        }
+        cache::MoveEvent::Checking { files, bytes } => {
+            if let Some(bar) = bar {
+                bar.set_length(bytes);
+            } else {
+                println!(
+                    "  Hashing {} in {} {} against their SHA-256 names",
+                    format_size(bytes),
+                    files,
+                    pluralize(files, "file", "files")
+                );
+            }
+        }
+        // EXPLICIT: future MoveEvent variants are not displayed
+        _ => {}
+    }
+}
+
+/// Prints what `cache move` (or `--relink`) found an interrupted earlier run
+/// had left, and dealt with first.
+fn print_move_recovered(recovered: Option<cache::MoveRecovery>) {
+    let Some(recovered) = recovered else {
+        return;
+    };
+    let what = match recovered {
+        cache::MoveRecovery::RestoreAside => {
+            "put back the cache entry an interrupted move set aside"
+        }
+        cache::MoveRecovery::FinishDrop => "finished an interrupted move's last step",
+        cache::MoveRecovery::FinishRelink => {
+            "renamed into place the new link an interrupted relink left"
+        }
+        // EXPLICIT: a future recovery is still reported, without detail
+        _ => "dealt with what an interrupted move left",
+    };
+    println!("  Recovered: {what}.");
+}
+
 /// What the cache's `.hf-fm-move/` directory holds, for `du`: its bytes, and
 /// the repos an interrupted move left set aside there.
 struct MoveLeftovers {
@@ -6917,6 +7148,7 @@ impl MoveLeftovers {
                     repo_type: s.repo_type.label(),
                     // BORROW: explicit .to_string() for Path → String
                     aside: s.aside.display().to_string(),
+                    new_link: s.new_link,
                 })
                 .collect()
         })
@@ -6944,12 +7176,21 @@ fn print_move_leftover(leftover: &MoveLeftovers, cache_dir: &Path) {
     for s in &leftover.stranded {
         // BORROW: explicit .as_str() instead of Deref coercion
         let address = s.repo_type.address(s.repo_id.as_str());
-        eprintln!(
-            "warning: {address} is out of the cache: an interrupted move left it at {}, \
-             which may be its only copy; `hf-fm cache move {address} --back` puts it back \
-             (or rerun the move to resume it)",
-            s.aside.display()
-        );
+        if s.new_link {
+            eprintln!(
+                "warning: {address} is out of the cache: an interrupted relink left its new link \
+                 at {}, which holds none of its bytes; rerun the relink, or any `hf-fm cache move` \
+                 of the repo, to rename the link into place",
+                s.aside.display()
+            );
+        } else {
+            eprintln!(
+                "warning: {address} is out of the cache: an interrupted move left it at {}, \
+                 which may be its only copy; `hf-fm cache move {address} --back` puts it back \
+                 (or rerun the move to resume it)",
+                s.aside.display()
+            );
+        }
     }
     if leftover.bytes == 0 {
         return;

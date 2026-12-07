@@ -33,6 +33,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   script can now check the cache through either command. With a repo
   argument nothing changes: `status <repo>` already fails, before asking
   the Hub, when that repo's link does not resolve.
+- **`hf-fm cache move <REPO> <DIR> --relink`: adopt a copy already in place.**
+  After a repo's bytes were copied to another disk by other means
+  (robocopy, Explorer, `cp`), as when a disk is replaced, `--relink` points
+  the repo's link at `<DIR>/<folder>` without copying 159 GiB again, and
+  works on a link that no longer resolves, which a plain `cache move`
+  cannot read from. The preview names the old target and whether it
+  resolves, the new one, and what the check will hash; `--dry-run` stops
+  there. The result says how many files were checked against their SHA-256
+  names, how many could not be (pointing to `hf-fm cache verify`), how many
+  snapshot files are separate copies of their blob (pointing to
+  `hf-fm cache dedupe`, since an outside copy flattens hard links), and
+  where the old target is left: a relink deletes nothing. It conflicts with
+  `--back` and `--keep-original`. `du` tells a relink cut short (its new
+  link left in `.hf-fm-move/`, holding no bytes) from a move cut short, and
+  `du --json` marks it `"new_link": true` in `stranded_moves`.
 - **Library: relink a repo to a copy already in place, `cache::plan_relink`.**
   For a repo behind a link, live or dangling, whose bytes were copied by
   hand (robocopy, Explorer, `cp`) to `<DIR>/<folder>`, `plan_relink` plans
@@ -50,7 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MovePlan::{link_target, files_to_hash, bytes_to_hash, unchecked_files}`,
   `MoveReport::{link_target, hashed_files, hashed_bytes, unchecked_files,
   flattened_links, duplicated_copies}` and `StrandedMove::new_link`, all on
-  `#[non_exhaustive]` types. The CLI flag follows.
+  `#[non_exhaustive]` types.
 
 ### Changed
 

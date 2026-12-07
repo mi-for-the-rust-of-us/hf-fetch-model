@@ -6676,7 +6676,14 @@ fn entry_is_link(hf_home: &std::path::Path, folder: &str) -> bool {
 fn cache_move_help_shows_flags() {
     let (stdout, stderr, success) = run(hf_fm().args(["cache", "move", "--help"]));
     assert!(success, "cache move --help failed: {stderr}");
-    for flag in ["--back", "--keep-original", "--yes", "--dry-run", "[DIR]"] {
+    for flag in [
+        "--back",
+        "--keep-original",
+        "--relink",
+        "--yes",
+        "--dry-run",
+        "[DIR]",
+    ] {
         assert!(stdout.contains(flag), "missing {flag} in:\n{stdout}");
     }
 }
@@ -7128,4 +7135,282 @@ fn status_strict_fails_on_a_dangling_link_after_its_output() {
         .env("HF_HOME", dir.path())
         .args(["status", "--strict"]));
     assert!(success, "and all is as before: {stderr}");
+}
+
+// -----------------------------------------------------------------------
+// cache move --relink: point a link at a copy already in place (v0.14.0)
+// -----------------------------------------------------------------------
+
+/// The `SHA256` of 4096 zero bytes, the content `stage_blob_and_copy` writes:
+/// a blob named by it is one the offline check can check.
+const ZEROS_4096_SHA256: &str = "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7";
+
+/// Copies the tree at `from` to `to` as robocopy does by default: files
+/// copied, links followed.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).expect("create the copy's directory");
+    for entry in std::fs::read_dir(from).expect("read the tree") {
+        let entry = entry.expect("read an entry");
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if std::fs::metadata(&src).expect("stat an entry").is_dir() {
+            copy_tree(&src, &dst);
+        } else {
+            std::fs::copy(&src, &dst).expect("copy a file");
+        }
+    }
+}
+
+/// Removes the directory link at `link`, never what it points at.
+fn remove_dir_link(link: &std::path::Path) {
+    if cfg!(windows) {
+        std::fs::remove_dir(link).expect("remove the junction");
+    } else {
+        std::fs::remove_file(link).expect("remove the symlink");
+    }
+}
+
+#[test]
+fn cache_move_relink_conflicts_with_back_and_keep_original() {
+    for flag in ["--back", "--keep-original"] {
+        let (_dir, _stdout, stderr, success) = run_isolated(hf_fm().args([
+            "cache",
+            "move",
+            "test-org/a",
+            "somewhere",
+            "--relink",
+            flag,
+        ]));
+        assert!(!success, "--relink and {flag} conflict");
+        assert!(stderr.contains("cannot be used with"), "{stderr}");
+    }
+}
+
+/// The SSD-swap note, replayed: a repo moved to one disk, copied to another
+/// by an outside tool, and the first disk gone.
+#[test]
+fn cache_move_relink_adopts_a_copy_after_the_disk_changed() {
+    let dir = temp_hf_home();
+    stage_blob_and_copy(
+        dir.path(),
+        "models--test-org--moved",
+        ZEROS_4096_SHA256,
+        "model.bin",
+        4096,
+    );
+    let (old_disk, new_disk) = (dir.path().join("old-disk"), dir.path().join("new-disk"));
+    let (_stdout, stderr, success) = run(hf_fm()
+        .env("HF_HOME", dir.path())
+        .args(["cache", "move", "test-org/moved"])
+        .arg(&old_disk)
+        .arg("--yes"));
+    assert!(success, "cache move should succeed: {stderr}");
+    let old = old_disk.join("models--test-org--moved");
+    let copy = new_disk.join("models--test-org--moved");
+    copy_tree(&old, &copy);
+
+    // A copy that differs from the readable old target is refused.
+    let extra = copy.join("snapshots").join("extra.txt");
+    std::fs::write(&extra, b"x").expect("write an extra file");
+    let (_stdout, stderr, success) = run(hf_fm()
+        .env("HF_HOME", dir.path())
+        .args(["cache", "move", "test-org/moved"])
+        .arg(&new_disk)
+        .args(["--relink", "--yes"]));
+    assert!(!success, "a copy that differs is refused");
+    assert!(stderr.contains("stale copy"), "{stderr}");
+    std::fs::remove_file(&extra).expect("remove the extra file");
+
+    std::fs::rename(&old, dir.path().join("away")).expect("the old disk goes away");
+    for command in ["du", "status"] {
+        let (_stdout, _stderr, success) = run(hf_fm()
+            .env("HF_HOME", dir.path())
+            .args([command, "--strict"]));
+        assert!(!success, "{command} --strict fails on the dangling link");
+    }
+
+    let entry = dir.path().join("hub").join("models--test-org--moved");
+    let (stdout, stderr, success) = run(hf_fm()
+        .env("HF_HOME", dir.path())
+        .args(["cache", "move", "test-org/moved"])
+        .arg(&new_disk)
+        .args(["--relink", "--dry-run"]));
+    assert!(
+        success,
+        "cache move --relink --dry-run should succeed: {stderr}"
+    );
+    for line in [
+        "  Relink test-org/moved  (8.0 KiB, 2 files, already in place)",
+        "  Checked first, offline: 2 files (8.0 KiB) hashed against their SHA-256 names.",
+        "  Dry run: nothing was hashed or changed.",
+    ] {
+        assert!(
+            stdout.lines().any(|l| l == line),
+            "missing line {line:?} in:\n{stdout}"
+        );
+    }
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.starts_with("    from  ") && l.ends_with("  (does not resolve)")),
+        "{stdout}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.starts_with("    to    ") && l.ends_with("models--test-org--moved")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "  Then {} is pointed at the copy. Nothing is copied or deleted, so no free space is needed.",
+            entry.display()
+        )),
+        "{stdout}"
+    );
+    assert!(
+        std::fs::metadata(&entry).is_err(),
+        "the dry run leaves the link dangling"
+    );
+
+    let (stdout, stderr, success) = run(hf_fm()
+        .env("HF_HOME", dir.path())
+        .args(["cache", "move", "test-org/moved"])
+        .arg(&new_disk)
+        .args(["--relink", "--yes"]));
+    assert!(success, "cache move --relink should succeed: {stderr}");
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l == "  Hashing 8.0 KiB in 2 files against their SHA-256 names"),
+        "a line per step without a terminal, got:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("  [1/2] ") && stdout.contains("  [2/2] "),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  Checked 2 files (8.0 KiB) in ")
+            && stdout.contains(" against their SHA-256 names."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|l| l
+            == "  Note: 1 snapshot file holds a separate copy of its blob; \
+                `hf-fm cache dedupe test-org/moved` reclaims the space."),
+        "an outside copy flattens hard links, got:\n{stdout}"
+    );
+    assert!(stdout.contains("  Relinked: "), "{stdout}");
+    assert!(!stdout.contains("Not checked"), "{stdout}");
+    let through_link = entry
+        .join("snapshots")
+        .join("fake0000000000000000000000000000000000000")
+        .join("model.bin");
+    assert_eq!(
+        std::fs::read(&through_link)
+            .expect("read through the new link")
+            .len(),
+        4096
+    );
+    for command in ["du", "status"] {
+        let (_stdout, stderr, success) = run(hf_fm()
+            .env("HF_HOME", dir.path())
+            .args([command, "--strict"]));
+        assert!(success, "{command} --strict passes once relinked: {stderr}");
+    }
+}
+
+#[test]
+fn cache_move_relink_names_what_it_cannot_check() {
+    let dir = temp_hf_home();
+    // `e1` is no SHA-256: a git-stored file, as far as the check can tell.
+    let Some(target) = stage_relocated_repo(dir.path(), "models--test-org--moved") else {
+        return;
+    };
+    let new_disk = dir.path().join("new-disk");
+    copy_tree(&target, &new_disk.join("models--test-org--moved"));
+
+    let (stdout, stderr, success) = run(hf_fm()
+        .env("HF_HOME", dir.path())
+        .args(["cache", "move", "test-org/moved"])
+        .arg(&new_disk)
+        .args(["--relink", "--yes"]));
+    assert!(success, "cache move --relink should succeed: {stderr}");
+    assert!(
+        stdout.lines().any(|l| l
+            == "  Checked first, offline: 0 files (0 B) hashed against their SHA-256 names; \
+                2 files no SHA-256 name can check."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|l| l
+            == "  Not checked: 2 files no SHA-256 name covers, such as git-stored files; \
+                `hf-fm cache verify test-org/moved` checks the repo against the Hub."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("(resolves, and the copy matches it file for file)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  The old target is left at ")
+            && stdout.contains("(a relink deletes nothing)."),
+        "{stdout}"
+    );
+    assert!(
+        target.join("blobs").join("e1").is_file(),
+        "nothing is deleted"
+    );
+}
+
+#[test]
+fn du_warns_about_a_relink_cut_short_and_the_next_relink_finishes_it() {
+    let dir = temp_hf_home();
+    let Some(target) = stage_relocated_repo(dir.path(), "models--test-org--moved") else {
+        return;
+    };
+    let hub = dir.path().join("hub");
+    let move_dir = hub.join(".hf-fm-move");
+    let new_link = move_dir.join("models--test-org--moved.relink");
+    std::fs::create_dir_all(&move_dir).expect("create the move dir");
+    assert!(try_dir_link(&target, &new_link), "a link like the entry's");
+    // Cut short after the old link was removed.
+    remove_dir_link(&hub.join("models--test-org--moved"));
+
+    let (_stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).arg("du"));
+    assert!(success, "du should succeed: {stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "warning: test-org/moved is out of the cache: an interrupted relink left its new link \
+             at {}, which holds none of its bytes; rerun the relink, or any `hf-fm cache move` \
+             of the repo, to rename the link into place",
+            new_link.display()
+        )),
+        "got:\n{stderr}"
+    );
+    let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args(["du", "--json"]));
+    assert!(success, "du --json should succeed: {stderr}");
+    let json = parse_json(&stdout);
+    let stranded = json
+        .get("stranded_moves")
+        .and_then(|s| s.get(0))
+        .expect("one stranded repo");
+    assert_eq!(
+        stranded.get("new_link").and_then(Value::as_bool),
+        Some(true),
+        "{json}"
+    );
+
+    let (stdout, stderr, success) = run(hf_fm()
+        .env("HF_HOME", dir.path())
+        .args(["cache", "move", "test-org/moved"])
+        .arg(dir.path().join("elsewhere"))
+        .args(["--relink", "--yes"]));
+    assert!(success, "the relink finishes it: {stderr}");
+    assert!(stdout.contains("which is the whole relink"), "{stdout}");
+    assert!(
+        stdout.contains("  Recovered: renamed into place the new link an interrupted relink left."),
+        "{stdout}"
+    );
+    assert!(entry_is_link(dir.path(), "models--test-org--moved"));
+    assert!(!move_dir.exists(), "nothing is left in the move dir");
 }
