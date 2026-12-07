@@ -2662,6 +2662,22 @@ mod tests {
         assert_eq!(stranded_in(&f.cache).unwrap().len(), 1);
     }
 
+    /// A link that names a volume (`\\?\Volume{…}\…`) is read as written,
+    /// absolute, not joined onto the link's directory: before v0.14.0 the
+    /// verbatim prefix was stripped and the rest read as a relative path.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_naming_a_volume_is_read_as_written() {
+        let f = fixture();
+        let target = PathBuf::from(
+            r"\\?\Volume{00000000-1111-2222-3333-444444444444}\hf-cache\models--org--model",
+        );
+        let link = f.cache.join("models--org--other");
+        create_dir_link(&target, &link).unwrap();
+
+        assert_eq!(link_destination(&link), Some(target));
+    }
+
     #[test]
     fn an_empty_directory_left_by_a_cut_short_link_is_replaced() {
         let f = fixture();

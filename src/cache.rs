@@ -684,6 +684,12 @@ pub fn cache_summary_all() -> Result<Vec<CachedModelSummary>, FetchError> {
 /// link, so the repo counts as cache usage wherever its bytes are; this
 /// says where they are. `None` for an ordinary directory, or a path that does
 /// not exist. A link that no longer resolves reports the target it names.
+///
+/// A live link's target is given with the drive letter its volume has now
+/// (`D:\hf-cache\…`), even when the link names the volume itself
+/// (`\\?\Volume{…}\…`, new in v0.14.0). When no letter can be had, because
+/// the link does not resolve or because its volume has no letter at all,
+/// such a link's target is reported as the link holds it, `\\?\Volume{…}\…`.
 #[must_use]
 pub fn relocated_target(repo_dir: &Path) -> Option<PathBuf> {
     let meta = std::fs::symlink_metadata(repo_dir).ok()?;
@@ -715,14 +721,33 @@ pub fn relocated_target_missing(repo_dir: &Path) -> bool {
 }
 
 /// Drops the `\\?\` that Windows' `canonicalize` puts before a drive path, so
-/// the path prints as a user typed it. A UNC path keeps its prefix.
+/// the path prints as a user typed it.
+///
+/// Only a drive path (`\\?\D:\…`) loses its prefix. Every other verbatim path
+/// keeps it, because there the prefix is what makes the path absolute: a UNC
+/// path (`\\?\UNC\server\share`), and a volume path (`\\?\Volume{…}\…`), which
+/// is what `read_link` returns for a link that names a volume rather than a
+/// drive letter (stripped, it would become the relative `Volume{…}\…`). The
+/// test is on the text, `\\?\` then a letter and a colon, which is the form
+/// `std::path::Prefix::VerbatimDisk` parses, so it reads the same on every
+/// platform.
 fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     // BORROW: explicit .to_string_lossy() for Path → str conversion
     let text = path.to_string_lossy();
     match text.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        Some(rest) if is_drive_root_form(rest) => PathBuf::from(rest),
         _ => path,
     }
+}
+
+/// Whether `text` starts with a drive letter and a colon (`D:`), the part of
+/// a verbatim drive path that follows `\\?\`.
+fn is_drive_root_form(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic()
+    )
 }
 
 /// The disk a path lives on, as a short label for a per-volume total: a drive
@@ -3744,8 +3769,59 @@ mod tests {
             "a UNC path keeps its prefix"
         );
         assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(
+                r"\\?\Volume{8061e7a2-67ea-4338-9a52-5db11332ee1e}\hf-cache\models--gpt2"
+            )),
+            PathBuf::from(
+                r"\\?\Volume{8061e7a2-67ea-4338-9a52-5db11332ee1e}\hf-cache\models--gpt2"
+            ),
+            "a volume path keeps its prefix, without which it would be relative"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\d:\x")),
+            PathBuf::from(r"d:\x"),
+            "a lower-case drive letter is a drive path too"
+        );
+        assert_eq!(
             strip_verbatim_prefix(PathBuf::from("/data/hub")),
             PathBuf::from("/data/hub")
+        );
+    }
+
+    #[test]
+    fn is_drive_root_form_wants_a_letter_and_a_colon() {
+        assert!(is_drive_root_form(r"D:\x"));
+        assert!(is_drive_root_form("z:"));
+        assert!(!is_drive_root_form(r"Volume{x}\y"));
+        assert!(!is_drive_root_form(r"UNC\server\share"));
+        assert!(!is_drive_root_form("1:"));
+        assert!(!is_drive_root_form("D"));
+        assert!(!is_drive_root_form(""));
+    }
+
+    /// A link may name a volume rather than a drive letter (the junctions
+    /// `cache move` writes from v0.14.0 on). When that volume is not
+    /// connected, the link's target must still read as an absolute path, the
+    /// one the link holds: `junction::create` accepts a volume that does not
+    /// exist, which stands in for a disk that was unplugged.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_to_a_volume_that_is_not_connected_names_it_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("models--org--absent");
+        let target = PathBuf::from(
+            r"\\?\Volume{00000000-1111-2222-3333-444444444444}\hf-cache\models--org--absent",
+        );
+        junction::create(&target, &link).unwrap();
+
+        assert!(relocated_target_missing(&link), "the volume is not there");
+        let named = relocated_target(&link).unwrap();
+        assert_eq!(named, target, "the target as the link holds it");
+        assert!(named.is_absolute(), "never the relative Volume{{…}} form");
+        assert_eq!(
+            volume_label(&named).as_deref(),
+            Some(r"\\?\Volume{00000000-1111-2222-3333-444444444444}"),
+            "labelled by its volume"
         );
     }
 

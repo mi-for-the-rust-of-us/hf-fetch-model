@@ -61,6 +61,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   opened for. `architecture.md` lists the disk work (`cache dedupe`,
   `cache move`, dangling links).
 
+### Fixed
+
+- **A link that names a volume instead of a drive letter is reported as an
+  absolute path.** Windows can store a junction's target as
+  `\\?\Volume{GUID}\…`, the form `cache move` writes from this release on and
+  one a user can make by hand today. When such a link did not resolve, or its
+  volume had no drive letter, `du`, `du --json` (`relocated_to`) and the
+  errors of `cache path`, `cache verify` and `status` printed
+  `Volume{GUID}\…`, a relative path, because the `\\?\` that only a drive
+  path should lose was stripped from it too. `cache::relocated_target` now
+  returns it whole; a live link still shows its volume's current drive
+  letter.
+
 ## [0.13.1] — `du` names the links that do not resolve
 
 ### Added
