@@ -804,13 +804,17 @@ fn cache_clean_partial_dry_run_is_nondestructive() {
     // state for any download interrupted on this machine (it wiped two
     // deliberately-staged partials during the 2026-06-12 cache-tutorial
     // capture session). The dry run exercises the same scan and renders
-    // either the no-partials notice or the removal preview.
+    // either the no-partials notice or the removal preview. The preview reads
+    // "Would remove N file(s)": until 2026-12-19 the test looked for "partial
+    // download" there instead, so it failed on any machine holding a real
+    // partial, which a download running beside `cargo test` is.
     let (stdout, stderr, success) = run(hf_fm().args(["cache", "clean-partial", "--dry-run"]));
     assert!(success, "cache clean-partial should succeed: {stderr}");
     assert!(
         stdout.contains("No partial downloads found")
+            || stdout.contains("No other partial downloads found")
             || stdout.contains("No HuggingFace cache found")
-            || stdout.contains("partial download"),
+            || stdout.contains("Would remove "),
         "cache clean-partial --dry-run should report the cache's partial state, got:\n{stdout}"
     );
 }
