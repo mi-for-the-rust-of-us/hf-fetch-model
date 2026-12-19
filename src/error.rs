@@ -114,8 +114,14 @@ pub enum FetchError {
         repo_id: String,
     },
 
-    /// A `.safetensors` header is malformed or cannot be parsed.
-    #[error("safetensors header error for {filename}: {reason}")]
+    /// A file could not be inspected: its header is malformed or cannot
+    /// be parsed, or it is missing from the cache.
+    ///
+    /// Despite the name, every format `inspect` reads returns it
+    /// (`.safetensors`, `.gguf`, `.npz`, `.pth`), and so do malformed
+    /// `config.json`, `adapter_config.json` and shard index files; `reason`
+    /// names the format. The message is worded for any of them.
+    #[error("failed to inspect {filename}: {reason}")]
     SafetensorsHeader {
         /// The filename whose header failed to parse.
         filename: String,

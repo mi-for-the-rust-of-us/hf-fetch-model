@@ -50,6 +50,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `windows-sys` users from 0.61.2 back to 0.52.0, so the lockfile was edited
   by hand to move `rustix` alone.
 
+### Fixed
+
+- **A file that fails to parse is no longer called a safetensors header
+  error.** `FetchError::SafetensorsHeader` is returned for every format
+  `inspect` reads, and for malformed `config.json`, `adapter_config.json`
+  and shard index files, but its message began `safetensors header error
+  for`, so a `.gguf` that `anamnesis` refuses read as `safetensors header
+  error for model.gguf: failed to parse GGUF: …`. The message is now
+  `failed to inspect <file>: <reason>`, and the reason already names the
+  format. The variant keeps its name, so code that matches on it is
+  unaffected; a new test checks that `.gguf`, `.npz` and `.pth` failures
+  name their own format. Reported in
+  [the NVFP4 dogfooding note](docs/dogfooding-feedbacks/hf-fm-dogfooding-anamnesis-issue-15-nvfp4.md),
+  section 1.
+
 ## [0.14.1] — Post-quantum key exchange first
 
 ### Added

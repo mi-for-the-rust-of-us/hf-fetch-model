@@ -3328,6 +3328,38 @@ mod tests {
         );
     }
 
+    /// The shape shared by `parse_gguf_file`, `parse_npz_file` and
+    /// `parse_pth_file`.
+    type ParseFile = fn(&Path, &str) -> Result<super::SafetensorsHeaderInfo, FetchError>;
+
+    #[test]
+    fn parse_errors_name_their_own_format() {
+        // A `.gguf`, `.npz` or `.pth` that fails to parse must not be
+        // reported as a safetensors header error.
+        let tmp = tempfile::tempdir().unwrap();
+        let cases: [(&str, ParseFile, &str); 3] = [
+            ("model.gguf", super::parse_gguf_file, "GGUF"),
+            ("model.npz", super::parse_npz_file, "NPZ"),
+            ("model.pth", super::parse_pth_file, "PTH"),
+        ];
+        // EXPLICIT: one malformed file per format, each checked in turn
+        for (name, parse, format) in cases {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, b"not a model file").unwrap();
+            let message = parse(&path, name).unwrap_err().to_string();
+            assert!(
+                message.starts_with(&format!(
+                    "failed to inspect {name}: failed to parse {format}: "
+                )),
+                "unexpected message for {name}: {message}"
+            );
+            assert!(
+                !message.contains("safetensors"),
+                "{name} reported as safetensors: {message}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn json_fetchers_with_config_read_their_output_dir() {
         let root = tempfile::tempdir().unwrap();
