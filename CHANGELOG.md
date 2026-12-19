@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] — Post-quantum key exchange first
+
 ### Added
 
 - **A tutorial, [Replace the disk your moved models live on](docs/tutorials/replace-the-disk-your-moved-models-live-on.md)**,
