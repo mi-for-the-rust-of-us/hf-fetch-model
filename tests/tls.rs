@@ -11,18 +11,27 @@
 //! what real clients put on the wire: a loopback listener reads the
 //! `ClientHello` each one sends, which lists its key-exchange groups in
 //! offer order before any certificate is involved, then hangs up. Nothing
-//! leaves the machine. They cover hf-fm's [`build_client`] and the two
-//! clients `hf-hub` builds for itself, so a `reqwest` or `hf-hub` that
-//! picked another provider, or configured its own `rustls`, would fail here.
-//! `hf-xet`'s clients cannot be reached without a mock Hub; its builders
-//! set no TLS option, and `deny.toml` keeps a single `reqwest` and a single
-//! `rustls` in the graph, so they share the path tested here.
+//! leaves the machine. They cover hf-fm's [`build_client`], the two clients
+//! `hf-hub` builds for itself, and `hf-xet`'s, so a `reqwest`, `hf-hub` or
+//! `hf-xet` that picked another provider, or configured its own `rustls`,
+//! would fail here.
+//!
+//! `hf-xet` is reached the way a download reaches it: a mock Hub, in plain
+//! HTTP on loopback, answers `hf-hub`'s `HEAD` with an `x-xet-hash` and its
+//! token request with a CAS address that is the listener. `hf-xet` keeps a
+//! cache directory (from `HF_XET_CACHE`, else `HF_HOME`) and writes to it
+//! before connecting, and the environment cannot be changed safely inside
+//! a running test, so that test runs again as a child process of this test
+//! binary, with both variables pointing at a scratch directory.
 //!
 //! [`build_client`]: hf_fetch_model::build_client
 
 #![allow(clippy::panic, clippy::unwrap_used, clippy::expect_used)]
 
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
+use std::path::Path;
+use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -32,6 +41,14 @@ use rustls::server::Acceptor;
 
 /// How long a test waits for a client's `ClientHello` before failing.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Set in the environment of the child process that runs
+/// [`xet_child_probe`]; without it, that test does nothing.
+const XET_PROBE_ENV: &str = "HF_FM_TLS_XET_PROBE";
+
+/// Printed by [`xet_child_probe`] once its assertion has passed, so the
+/// parent can tell a real pass from a probe that returned early.
+const XET_PROBE_PASSED: &str = "hf-xet CAS ClientHello offers X25519MLKEM768 first";
 
 #[test]
 fn default_provider_offers_the_post_quantum_hybrid_first() {
@@ -98,7 +115,12 @@ fn client_hello_listener() -> (SocketAddr, mpsc::Receiver<Hello>) {
 
 /// Waits for the next `ClientHello` and asserts it offers the hybrid first.
 fn assert_next_hello_offers_hybrid_first(rx: &mpsc::Receiver<Hello>, client: &str) {
-    let hello = rx.recv_timeout(HELLO_TIMEOUT).unwrap_or_else(|e| {
+    assert_hello_offers_hybrid_first(rx.recv_timeout(HELLO_TIMEOUT), client);
+}
+
+/// Asserts that a received `ClientHello` offers the hybrid first.
+fn assert_hello_offers_hybrid_first(received: Result<Hello, mpsc::RecvTimeoutError>, client: &str) {
+    let hello = received.unwrap_or_else(|e| {
         panic!("{client}: no connection reached the loopback listener ({e}); an HTTPS proxy in the environment would explain it")
     });
     let groups = hello.unwrap_or_else(|e| panic!("{client}: {e}"));
@@ -135,7 +157,7 @@ async fn hf_hub_clients_offer_the_post_quantum_hybrid_first() {
         .endpoint(format!("https://{addr}"))
         .token("hf_placeholder")
         .retry_max_attempts(0)
-        .cache_dir(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("tls-hf-hub-cache"))
+        .cache_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("tls-hf-hub-cache"))
         .build()
         .expect("build hf-hub's client");
     let repo = hub.model("owner", "name");
@@ -150,4 +172,116 @@ async fn hf_hub_clients_offer_the_post_quantum_hybrid_first() {
         "the listener hangs up after the ClientHello"
     );
     assert_next_hello_offers_hybrid_first(&rx, "hf-hub no-redirect client");
+}
+
+/// The commit the mock Hub resolves every revision to.
+const MOCK_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+/// The Xet hash the mock Hub gives the requested file.
+const MOCK_XET_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// Serves, in plain HTTP on loopback, the two answers that send a download
+/// to `hf-xet`: the file's `HEAD` with an `x-xet-hash`, and a read token
+/// whose CAS address is `cas`. Anything else gets a 404.
+fn mock_hub(cas: SocketAddr) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+    let addr = listener.local_addr().expect("read the bound address");
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let _ = stream.set_read_timeout(Some(HELLO_TIMEOUT));
+            let mut request = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            // EXPLICIT: accumulates the request head across reads until its blank line.
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let read = stream.read(&mut chunk).unwrap_or(0);
+                let Some(bytes) = chunk.get(..read).filter(|b| !b.is_empty()) else {
+                    break;
+                };
+                request.extend_from_slice(bytes);
+            }
+            let head = String::from_utf8_lossy(&request);
+            let line = head.lines().next().unwrap_or_default();
+            let response = if line.starts_with("HEAD ") && line.contains("/resolve/") {
+                format!(
+                    "HTTP/1.1 200 OK\r\nx-repo-commit: {MOCK_COMMIT}\r\netag: \"{MOCK_XET_HASH}\"\r\n\
+                     x-linked-etag: \"{MOCK_XET_HASH}\"\r\nx-xet-hash: {MOCK_XET_HASH}\r\n\
+                     x-linked-size: 4\r\ncontent-length: 4\r\nconnection: close\r\n\r\n"
+                )
+            } else if line.starts_with("GET ") && line.contains("/xet-read-token/") {
+                let body = format!(
+                    r#"{{"accessToken":"placeholder","exp":4102444800,"casUrl":"https://{cas}"}}"#
+                );
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                     connection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                // BORROW: explicit .to_owned(), the arms above build owned strings
+                "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    .to_owned()
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    addr
+}
+
+#[test]
+fn hf_xet_client_offers_the_post_quantum_hybrid_first() {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tls-xet-home");
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).expect("create the scratch HF_HOME");
+    let exe = std::env::current_exe().expect("locate this test binary");
+    let output = Command::new(exe)
+        .args(["xet_child_probe", "--exact", "--ignored", "--nocapture"])
+        .env(XET_PROBE_ENV, "1")
+        .env("HF_HOME", &home)
+        .env("HF_XET_CACHE", home.join("xet"))
+        .output()
+        .expect("run the child test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // A filter matching nothing, or a probe that returned early, would also
+    // exit 0: require the line it prints after its assertion.
+    assert!(
+        output.status.success() && stdout.contains(XET_PROBE_PASSED),
+        "child test failed\n--- stdout\n{stdout}\n--- stderr\n{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The `hf-xet` half of [`hf_xet_client_offers_the_post_quantum_hybrid_first`],
+/// run by it in a child process whose `HF_HOME` and `HF_XET_CACHE` point at a
+/// scratch directory. Run any other way, it returns at once, so `--ignored`
+/// can never send `hf-xet` to the real cache.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by hf_xet_client_offers_the_post_quantum_hybrid_first in a child process"]
+async fn xet_child_probe() {
+    if std::env::var_os(XET_PROBE_ENV).is_none() || std::env::var_os("HF_XET_CACHE").is_none() {
+        return;
+    }
+    let (cas, rx) = client_hello_listener();
+    let hub = mock_hub(cas);
+    let home = std::env::var_os("HF_HOME").expect("the parent sets HF_HOME");
+    let client = hf_hub::HFClient::builder()
+        .endpoint(format!("http://{hub}"))
+        .token("hf_placeholder")
+        .retry_max_attempts(0)
+        .cache_dir(Path::new(&home).join("hub"))
+        .build()
+        .expect("build hf-hub's client");
+    let repo = client.model("owner", "name");
+    let download = tokio::spawn(async move {
+        repo.download_file()
+            .filename("model.safetensors")
+            .send()
+            .await
+    });
+    let received = tokio::task::spawn_blocking(move || rx.recv_timeout(HELLO_TIMEOUT))
+        .await
+        .expect("wait for the CAS ClientHello");
+    download.abort();
+    assert_hello_offers_hybrid_first(received, "hf-xet CAS client");
+    println!("{XET_PROBE_PASSED}");
 }

@@ -10,19 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **The post-quantum order is now checked on the wire, and the TLS stack
-  is pinned in `deny.toml`.** `tests/tls.rs` gains two tests that read the
-  `ClientHello` sent to a loopback listener (nothing leaves the machine)
-  by `build_client` and by both clients `hf-hub` builds for itself, its
-  main one and the no-redirect one behind a download's first `HEAD`. Each
-  fails unless `X25519MLKEM768` is offered first, so a `reqwest` or
-  `hf-hub` release that picked another provider, or set up its own
-  `rustls`, would be caught, where the 0.14.1 test only read the provider's
-  list. `deny.toml` now allows a single `reqwest` and a single `rustls`,
+  is pinned in `deny.toml`.** `tests/tls.rs` gains three tests that read
+  the `ClientHello` sent to a loopback listener (nothing leaves the
+  machine): by `build_client`; by both clients `hf-hub` builds for itself,
+  its main one and the no-redirect one behind a download's first `HEAD`;
+  and by `hf-xet`'s, which a mock Hub on loopback reaches as a download
+  does (an `x-xet-hash` on the `HEAD`, then a read token whose CAS address
+  is the listener), in a child process whose `HF_HOME` and `HF_XET_CACHE`
+  point at a scratch directory, since `hf-xet` writes to its cache before
+  connecting. Each fails unless `X25519MLKEM768` is offered first, so a
+  `reqwest`, `hf-hub` or `hf-xet` release that picked another provider, or
+  set up its own `rustls`, would be caught, where the 0.14.1 test only read
+  the provider's list. `deny.toml` now allows a single `reqwest` and a single `rustls`,
   bans `ring`, `native-tls`, `openssl` and `openssl-sys`, and denies the
   `fips` features of `rustls` and `aws-lc-rs` (and `rustls`'s `ring`), so
-  CI's `deny` job names the cause. Those bans also keep what `hf-xet`'s
-  clients rely on, which the test cannot reach without a mock Hub; their
-  builders set no TLS option.
+  CI's `deny` job names the cause.
 
 ## [0.14.1] — Post-quantum key exchange first
 

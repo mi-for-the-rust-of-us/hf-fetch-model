@@ -66,11 +66,11 @@ wildcards = "deny"
 allow-wildcard-paths = true
 # One TLS stack: `rustls` on `aws-lc-rs`, whose default provider offers the
 # post-quantum hybrid `X25519MLKEM768` first (see the `rustls` floor in
-# `Cargo.toml`). `tests/tls.rs` checks what hf-fm's and `hf-hub`'s clients
-# actually send; these bans name the cause when a dependency change would
-# break it, and keep what `hf-xet`'s clients rely on, since that test cannot
-# reach them: a second `reqwest` or `rustls` could carry its own TLS setup,
-# and another provider or TLS library would bring its own key-exchange order.
+# `Cargo.toml`). `tests/tls.rs` checks what hf-fm's, `hf-hub`'s and
+# `hf-xet`'s clients actually send; these bans name the cause when a
+# dependency change would break it: a second `reqwest` or `rustls` could
+# carry its own TLS setup, and another provider or TLS library would bring
+# its own key-exchange order.
 deny = [
     { crate = "reqwest", deny-multiple-versions = true },
     { crate = "rustls", deny-multiple-versions = true },
