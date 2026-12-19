@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The post-quantum order is now checked on the wire, and the TLS stack
+  is pinned in `deny.toml`.** `tests/tls.rs` gains two tests that read the
+  `ClientHello` sent to a loopback listener (nothing leaves the machine)
+  by `build_client` and by both clients `hf-hub` builds for itself, its
+  main one and the no-redirect one behind a download's first `HEAD`. Each
+  fails unless `X25519MLKEM768` is offered first, so a `reqwest` or
+  `hf-hub` release that picked another provider, or set up its own
+  `rustls`, would be caught, where the 0.14.1 test only read the provider's
+  list. `deny.toml` now allows a single `reqwest` and a single `rustls`,
+  bans `ring`, `native-tls`, `openssl` and `openssl-sys`, and denies the
+  `fips` features of `rustls` and `aws-lc-rs` (and `rustls`'s `ring`), so
+  CI's `deny` job names the cause. Those bans also keep what `hf-xet`'s
+  clients rely on, which the test cannot reach without a mock Hub; their
+  builders set no TLS option.
+
 ## [0.14.1] — Post-quantum key exchange first
 
 ### Added

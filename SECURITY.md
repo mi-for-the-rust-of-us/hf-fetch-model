@@ -107,7 +107,11 @@ Out of scope:
   for it, as HuggingFace's do; now any server that supports it gets it
   without asking. A server without it gets a classical group, P-384 first.
   The server certificates remain classical. `tests/tls.rs` fails if the
-  order is lost.
+  order is lost: it reads, on a loopback socket, the `ClientHello` that
+  hf-fm's client and `hf-hub`'s two clients send, so nothing leaves the
+  machine. `deny.toml` keeps one `reqwest` and one `rustls` in the graph,
+  bans `ring`, `native-tls` and OpenSSL, and denies the FIPS features, so a
+  dependency change that would alter the order fails CI by name.
 - `Cargo.lock` committed for reproducible builds; the release workflow
   packages and publishes with `--locked`, so a lockfile that disagrees with
   `Cargo.toml` stops the release.
