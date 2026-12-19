@@ -4,12 +4,12 @@
 
 hf-fetch-model is pre-1.0 and ships fixes on the latest released line only.
 Security fixes land on `main` and in the next patch release; there is no
-back-porting to older `0.x` minors. Pin with `~0.12` (or the current minor)
+back-porting to older `0.x` minors. Pin with `~0.14` (or the current minor)
 and upgrade promptly when a patch ships.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| latest `0.12.x` | :white_check_mark: |
+| latest `0.14.x` | :white_check_mark: |
 | older `0.x`     | :x:                |
 
 ## Reporting a vulnerability
@@ -92,13 +92,21 @@ Out of scope:
   `cargo-deny` job that checks licences, banned crates and sources (crates.io
   only), and Dependabot for routine and security dependency updates.
 - Floors on the TLS stack: `Cargo.toml` requires `rustls` 0.23.46 and
-  `rustls-webpki` 0.103.16 directly, with no features and no code behind
-  them, so no dependency graph containing hf-fm can resolve a TLS stack with
-  the defects fixed there (RUSTSEC-2026-0346 to -0349 and -0382, the last
-  being certificate verification that may accept distrusted intermediates).
+  `rustls-webpki` 0.103.16 directly, with no code behind them, so no
+  dependency graph containing hf-fm can resolve a TLS stack with the defects
+  fixed there (RUSTSEC-2026-0346 to -0349 and -0382, the last being
+  certificate verification that may accept distrusted intermediates).
   A lockfile alone would protect only the binary: Cargo never reads a
   dependency's `Cargo.lock`, so a library consumer is reached by a
   requirement or not at all.
+- Post-quantum key exchange first (since v0.14.1): the `rustls` entry above
+  enables `prefer-post-quantum`, its one feature, so every connection hf-fm,
+  `hf-hub` and `hf-xet` make offers the hybrid `X25519MLKEM768` (`X25519`
+  plus ML-KEM-768) ahead of classical `X25519`, against "record now, decrypt
+  later". Before, hf-fm offered it last and got it only from servers that
+  asked for it, as HuggingFace's do; now any server that supports it gets it
+  without asking. A server without it still gets `X25519`. The server
+  certificates remain classical. `tests/tls.rs` fails if the order is lost.
 - `Cargo.lock` committed for reproducible builds; the release workflow
   packages and publishes with `--locked`, so a lockfile that disagrees with
   `Cargo.toml` stops the release.

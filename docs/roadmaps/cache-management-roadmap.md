@@ -1138,6 +1138,33 @@ End to end, before commit 8, with a release build in a temp `HF_HOME`: the note 
 
 ---
 
+### v0.14.1 — Offer the post-quantum hybrid `X25519MLKEM768` first
+
+**Theme.** Have every TLS connection hf-fm makes use the hybrid key exchange `X25519MLKEM768` (classical `X25519` plus ML-KEM-768) wherever the server supports it. No crate in the graph enables `rustls`'s default features (hf-fm's v0.12.4 floor, `reqwest`, `hyper-rustls`, `tokio-rustls` and `rustls-platform-verifier` all turn them off), so `prefer-post-quantum`, one of those defaults, was off, and the provider `reqwest` builds every client from (hf-fm's, hf-hub's and hf-xet's: one `rustls` 0.23.47 in the lockfile, no process-wide provider installed) offered the groups as `X25519, secp256r1, secp384r1, X25519MLKEM768`.
+
+**What was measured first (2026-12-19).** A scratch probe on the exact `rustls` 0.23.47 build and features, `aws_lc_rs::default_provider()` and `rustls-platform-verifier` 0.7.0, as `reqwest` 0.13 uses them, against the hosts a download reaches today: `huggingface.co`, the Xet CAS `cas-server.xethub.hf.co` (from the `xet-read-token` response) and the CDN `us.aws.cdn.hf.co` (the `resolve` redirect and the Xet reconstruction's fetch URLs, for `gpt2` and `julien-c/dummy-unknown`), plus four older names.
+
+| Host | 0.14.0 (hybrid offered last) | With `prefer-post-quantum` |
+|---|---|---|
+| `huggingface.co`, `cas-server.xethub.hf.co`, `us.aws.cdn.hf.co`, `cdn-lfs-us-1.hf.co`, `cas-bridge.xethub.hf.co`, `transfer.xethub.hf.co` | `X25519MLKEM768`, after a HelloRetryRequest | `X25519MLKEM768`, full handshake, no retry |
+| `cdn-lfs.hf.co` | `X25519` | `X25519` (the fallback) |
+
+So the premise "hf-fm's connections are not post-quantum" was wrong: the servers already asked for the hybrid. What the feature removes is the retry, one round trip on the first handshake with each host per client (rustls then keeps the server's group as a per-host hint in the client's session store, so later handshakes through the same client skip it). Medians of 30 handshakes, each on a fresh session store: `huggingface.co` 26.4 → 12.3 ms, `us.aws.cdn.hf.co` 29.0 → 15.3 ms, `cas-server.xethub.hf.co` 182.4 → 92.0 ms (two passes each; ping ~11 ms to `huggingface.co` and the CDN). With the store reused, both builds time the same.
+
+| Item | Scope |
+|---|---|
+| The feature | `rustls = { version = "0.23.46", default-features = false, features = ["prefer-post-quantum"] }`. It requires only `aws_lc_rs`, already on: no new crate, `Cargo.lock` unchanged, MSRV unchanged. The `Cargo.toml` comment says why this entry now stays even once `reqwest` requires 0.23.46. |
+| `tests/tls.rs` | Asserts the default provider offers `X25519MLKEM768` first and keeps `X25519`; checked to fail with the feature removed. |
+| Docs | CHANGELOG (Changed); a FAQ entry, "Are hf-fm's connections post-quantum?", and the TLS-pinning entry's "no feature" qualified. |
+
+**Library users** get the order through Cargo's feature unification: any graph containing hf-fm 0.14.1 enables `prefer-post-quantum` on its `rustls`, candle-mi included. A program that installs its own process-wide `CryptoProvider`, or hands `reqwest` its own `rustls` configuration, keeps its own order. Against a server that supports the hybrid without insisting on it, 0.14.0 settled for classical `X25519`; 0.14.1 gets the hybrid.
+
+**Out of scope:** post-quantum certificates (the servers' are classical), the pure `MLKEM768` group, and a `rustls` `ClientConfig` of hf-fm's own.
+
+**Status: ready for release; tag pending.**
+
+---
+
 ### v0.15.0 — Multi-GPU + multi-context `--check-gpu` matrix
 
 Renumbered from v0.14.0 on 2026-12-05, when v0.14.0 took `cache move --relink`. Moved to the [multi-GPU roadmap](multi-gpu-roadmap.md) on 2026-10-31: its theme is GPU reach, not cache management, and it waits on hardware (a second GPU) rather than on anything in the v0.12.x line. `--check-gpu all`, `--check-gpu --context-sweep`, `--check-gpu --processes` and the gated-repo estimated verdict are all there, with the reference analysis for the RTX 5050 in the PCIEX2 slot.

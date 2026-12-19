@@ -266,6 +266,8 @@ let files = repo::list_repo_files_with_metadata(
 ).await?;
 ```
 
+Its TLS is `reqwest`'s `rustls`, which since v0.14.1 offers the post-quantum hybrid `X25519MLKEM768` first ([FAQ](FAQ.md#are-hf-fms-connections-post-quantum)). That holds for a `reqwest::Client` you build yourself too, since the feature applies to the one `rustls` in your dependency graph, unless your program installs its own process-wide `rustls::crypto::CryptoProvider` or hands `reqwest` its own `rustls` configuration.
+
 ## Cache disk usage
 
 ```rust

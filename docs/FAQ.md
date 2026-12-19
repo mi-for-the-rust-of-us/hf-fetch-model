@@ -1,6 +1,6 @@
 # Frequently Asked Questions
 
-<!-- Last updated: 2026-12-07, hf-fm v0.14.0 (a link to the disk swap tutorial; `cache move --relink`, links that name the volume, and `status --strict`, in the cache section; before that, v0.13.1: replacing the disk moved repos live on, and `du`'s `TARGET MISSING`; before that, v0.13.0: moving a repo to another disk with `cache move`; before that, v0.12.6: reclaiming the duplicated copies with `cache dedupe`; before that, v0.12.5: duplicated copies and repos moved behind a link; before that, v0.12.3: growing read-ahead: GGUF costs, which models cannot be inspected remotely; reading tensor metadata from Rust; .pth on the range substrate; raising the range budgets) -->
+<!-- Last updated: 2026-12-19, hf-fm v0.14.1 (post-quantum TLS: a new entry, and the TLS-pinning answer's "no feature" qualified; before that, v0.14.0: a link to the disk swap tutorial; `cache move --relink`, links that name the volume, and `status --strict`, in the cache section; before that, v0.13.1: replacing the disk moved repos live on, and `du`'s `TARGET MISSING`; before that, v0.13.0: moving a repo to another disk with `cache move`; before that, v0.12.6: reclaiming the duplicated copies with `cache dedupe`; before that, v0.12.5: duplicated copies and repos moved behind a link; before that, v0.12.3: growing read-ahead: GGUF costs, which models cannot be inspected remotely; reading tensor metadata from Rust; .pth on the range substrate; raising the range budgets) -->
 
 <!--
 STYLE CONVENTIONS for editing this FAQ — keep growth consistent.
@@ -45,6 +45,7 @@ A living list of the questions we and our early users have actually run into. If
   - [How do I install it? What is the Minimum Rust Version?](#how-do-i-install-it-what-is-the-minimum-rust-version)
   - [How do I upgrade hf-fm? Why does `cargo install` silently keep the old version?](#how-do-i-upgrade-hf-fm-why-does-cargo-install-silently-keep-the-old-version)
   - [Does hf-fm pin its TLS dependencies? How do I pick up a security fix as a library user?](#does-hf-fm-pin-its-tls-dependencies-how-do-i-pick-up-a-security-fix-as-a-library-user)
+  - [Are hf-fm's connections post-quantum?](#are-hf-fms-connections-post-quantum)
   - [Is the `hf-fm` binary code-signed? Why did my antivirus flag it?](#is-the-hf-fm-binary-code-signed-why-did-my-antivirus-flag-it)
   - [What is the `cli` feature and do I need it?](#what-is-the-cli-feature-and-do-i-need-it)
   - [How do I pass a HuggingFace token? Why does a gated model fail?](#how-do-i-pass-a-huggingface-token-why-does-a-gated-model-fail)
@@ -153,11 +154,15 @@ Without `--force`, `cargo install` short-circuits whenever **any** version of th
 
 ### Does hf-fm pin its TLS dependencies? How do I pick up a security fix as a library user?
 
-Since v0.12.4, `Cargo.toml` requires `rustls` 0.23.46 and `rustls-webpki` 0.103.16 directly, with default features off, so they add no code and no feature: they only set a floor that no dependency graph containing hf-fm can resolve below. That matters because Cargo never reads a dependency's `Cargo.lock`, so a library such as `candle-mi` can only be protected by a requirement, never by hf-fm's lockfile. A `cargo install` without `--locked` resolves fresh versions (the floors bound them from below); with `--locked` it uses the lockfile published with the crate. If your own lockfile is older than the floors, move it:
+Since v0.12.4, `Cargo.toml` requires `rustls` 0.23.46 and `rustls-webpki` 0.103.16 directly, with default features off, so they add no code and, apart from `rustls`'s `prefer-post-quantum` (since v0.14.1, see [the next entry](#are-hf-fms-connections-post-quantum)), no feature: they set a floor that no dependency graph containing hf-fm can resolve below. That matters because Cargo never reads a dependency's `Cargo.lock`, so a library such as `candle-mi` can only be protected by a requirement, never by hf-fm's lockfile. A `cargo install` without `--locked` resolves fresh versions (the floors bound them from below); with `--locked` it uses the lockfile published with the crate. If your own lockfile is older than the floors, move it:
 
 ```
 cargo update -p rustls -p rustls-webpki
 ```
+
+### Are hf-fm's connections post-quantum?
+
+Yes, with every HuggingFace host that supports it: of the seven hf-fm has been seen to reach, on 2026-12-19 all but the legacy `cdn-lfs.hf.co`. Since v0.14.1, hf-fm offers the hybrid key exchange `X25519MLKEM768` (classical `X25519` plus the post-quantum ML-KEM-768) first, and falls back to `X25519` for a server without it. Versions 0.11.3 to 0.14.0 offered it last, so they got it only from servers that asked for it with a HelloRetryRequest, as HuggingFace's do, at the cost of one more round trip per first handshake. It protects the key exchange against "record now, decrypt later"; the certificates that authenticate the servers are still classical.
 
 ### Is the `hf-fm` binary code-signed? Why did my antivirus flag it?
 

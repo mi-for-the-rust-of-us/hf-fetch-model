@@ -1,6 +1,6 @@
 # Architecture
 
-<!-- Last updated: 2026-12-07, hf-fm v0.14.0 (cache move --relink and links that name the volume: cache/relocate/relink.rs and cache/relocate/volume.rs); before that, 2026-10-12, hf-fm v0.12.3 (lib.rs re-exports the inspect entry points; inspect's _with_config twins; http_range as the substrate) -->
+<!-- Last updated: 2026-12-19, hf-fm v0.14.1 (the stack names the TLS: rustls, post-quantum hybrid first); before that, 2026-12-07, hf-fm v0.14.0 (cache move --relink and links that name the volume: cache/relocate/relink.rs and cache/relocate/volume.rs); before that, 2026-10-12, hf-fm v0.12.3 (lib.rs re-exports the inspect entry points; inspect's _with_config twins; http_range as the substrate) -->
 
 ## Stack
 
@@ -24,7 +24,9 @@ hf-fetch-model   (the library; the hf-fm CLI is behind feature "cli")
          │                   HF cache layout, auth
          ├── anamnesis 0.7   tensor-format parsers, quant-scheme detection
          ├── reqwest 0.13    hf-fetch-model's own HTTP clients: chunked
-         │                   downloads, range reads, Hub API calls
+         │                   downloads, range reads, Hub API calls;
+         │                   TLS by rustls, shared with hf-hub and Xet,
+         │                   the post-quantum X25519MLKEM768 offered first
          └── hypomnesis 0.2  GPU memory for `inspect --check-gpu`
                              (optional: only feature "cli" builds it)
 ```

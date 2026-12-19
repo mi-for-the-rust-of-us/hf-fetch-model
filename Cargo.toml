@@ -73,21 +73,33 @@ indicatif = { version = "0.18", optional = true }
 flate2 = "1"
 futures-util = "0.3"
 reqwest = { version = "0.13", features = ["json", "stream"] }
-# Security floors, not dependencies in the usual sense: no source file names
-# `rustls` or `rustls-webpki`, and `default-features = false` enables nothing
-# beyond what `reqwest` already selects (Cargo unifies the two entries). Their
-# only effect is that no dependency graph containing hf-fm can resolve below
-# these versions. A lockfile cannot do that for a library consumer, because
-# Cargo never reads a dependency's `Cargo.lock`; only a requirement reaches
-# candle-mi and anyone else depending on this crate. `rustls` goes when
-# `reqwest`'s own requirement is at least as high, `rustls-webpki` when
-# `rustls`'s is.
+# Security floors, not dependencies in the usual sense: no library source file
+# names `rustls` or `rustls-webpki`, and `default-features = false` adds no
+# feature `reqwest` does not already select (Cargo unifies the entries), with
+# one exception below. Their effect is that no dependency graph containing
+# hf-fm can resolve below these versions. A lockfile cannot do that for a
+# library consumer, because Cargo never reads a dependency's `Cargo.lock`;
+# only a requirement reaches candle-mi and anyone else depending on this
+# crate. `rustls-webpki` goes when `rustls`'s own requirement is at least as
+# high.
 #
 # `rustls` 0.23.46 fixes RUSTSEC-2026-0346 to -0349 (secrets in `Debug`
 # output, ECH data leak, Brotli certificate allocation, ServerHello
 # downgrade). It does NOT raise `rustls-webpki`, which it still accepts from
 # 0.103.14, hence the second entry.
-rustls = { version = "0.23.46", default-features = false }
+#
+# The exception, and why this entry stays even once `reqwest` requires
+# 0.23.46: `prefer-post-quantum` puts the hybrid `X25519MLKEM768` first in
+# the key-exchange groups of the `aws-lc-rs` provider `reqwest` builds every
+# client from, hf-fm's, hf-hub's and hf-xet's alike (it only reorders the
+# list; `aws_lc_rs` is already on). Without it the hybrid is offered last:
+# a server that supports it without insisting settles for classical
+# `X25519`, and every HuggingFace host measured but the legacy
+# `cdn-lfs.hf.co` answered the first handshake with a HelloRetryRequest for
+# it, one extra round trip per host and client (+14 ms to `huggingface.co`,
+# +90 ms to `cas-server.xethub.hf.co`, measured 2026-12-19). `tests/tls.rs`
+# holds the order.
+rustls = { version = "0.23.46", default-features = false, features = ["prefer-post-quantum"] }
 # `rustls-webpki` 0.103.16 fixes RUSTSEC-2026-0382 (certificate verification
 # may accept distrusted intermediates), which reaches every connection hf-fm
 # makes.

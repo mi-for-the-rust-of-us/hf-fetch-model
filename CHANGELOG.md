@@ -18,6 +18,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   downloaded on Windows without symlink rights. Linked from the README,
   the cache tutorial and the CLI reference.
 
+### Changed
+
+- **Every HTTPS connection now offers the post-quantum hybrid
+  `X25519MLKEM768` first** (classical `X25519` plus ML-KEM-768, against
+  "record now, decrypt later"). `rustls`'s `prefer-post-quantum` feature
+  is on, so the Hub API, `hf-hub` and Xet downloads (all built on the same
+  `rustls` provider) put it ahead of `X25519`. Until now hf-fm offered it
+  last, so a server that supports the hybrid without insisting on it got
+  classical `X25519`; now it gets the hybrid. Most of HuggingFace's
+  servers already insisted, through a HelloRetryRequest, so with them the
+  protection is the same and the retry is gone: one round trip on the
+  first handshake with each host, per HTTP client, about 14 ms to
+  `huggingface.co` and the CDN and 90 ms to `cas-server.xethub.hf.co` from
+  the maintainer's machine. A server without the hybrid still gets
+  `X25519` (the legacy `cdn-lfs.hf.co` does). Library users pick this up
+  through Cargo's feature unification, with no code change, unless their
+  program installs its own process-wide `CryptoProvider` or gives
+  `reqwest` its own `rustls` configuration; a new test fails if the order
+  is ever lost.
+
 ### Fixed
 
 - **`cache move --relink` no longer prints "Hashing 0 B in 0 files" when
