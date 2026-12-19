@@ -91,22 +91,23 @@ Out of scope:
 - A `cargo audit` CI job that fails the build on any RUSTSEC advisory, a
   `cargo-deny` job that checks licences, banned crates and sources (crates.io
   only), and Dependabot for routine and security dependency updates.
-- Floors on the TLS stack: `Cargo.toml` requires `rustls` 0.23.46 and
-  `rustls-webpki` 0.103.16 directly, with no code behind them, so no
-  dependency graph containing hf-fm can resolve a TLS stack with the defects
-  fixed there (RUSTSEC-2026-0346 to -0349 and -0382, the last being
-  certificate verification that may accept distrusted intermediates).
+- Floors on the TLS stack: `Cargo.toml` requires `rustls` 0.23.49 and
+  `rustls-webpki` 0.103.16 directly, with no features and no code behind
+  them, so no dependency graph containing hf-fm can resolve a TLS stack with
+  the defects fixed there (RUSTSEC-2026-0346 to -0349 and -0382, the last
+  being certificate verification that may accept distrusted intermediates).
   A lockfile alone would protect only the binary: Cargo never reads a
   dependency's `Cargo.lock`, so a library consumer is reached by a
   requirement or not at all.
-- Post-quantum key exchange first (since v0.14.1): the `rustls` entry above
-  enables `prefer-post-quantum`, its one feature, so every connection hf-fm,
-  `hf-hub` and `hf-xet` make offers the hybrid `X25519MLKEM768` (`X25519`
-  plus ML-KEM-768) ahead of classical `X25519`, against "record now, decrypt
-  later". Before, hf-fm offered it last and got it only from servers that
-  asked for it, as HuggingFace's do; now any server that supports it gets it
-  without asking. A server without it still gets `X25519`. The server
-  certificates remain classical. `tests/tls.rs` fails if the order is lost.
+- Post-quantum key exchange first (since v0.14.1): the same `rustls` floor,
+  0.23.49, makes every connection hf-fm, `hf-hub` and `hf-xet` make offer
+  the hybrid `X25519MLKEM768` (`X25519` plus ML-KEM-768) ahead of the
+  classical groups, against "record now, decrypt later". Before, hf-fm's
+  published builds offered it last and got it only from servers that asked
+  for it, as HuggingFace's do; now any server that supports it gets it
+  without asking. A server without it gets a classical group, P-384 first.
+  The server certificates remain classical. `tests/tls.rs` fails if the
+  order is lost.
 - `Cargo.lock` committed for reproducible builds; the release workflow
   packages and publishes with `--locked`, so a lockfile that disagrees with
   `Cargo.toml` stops the release.

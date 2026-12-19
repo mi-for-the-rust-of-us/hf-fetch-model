@@ -4,9 +4,9 @@
 //!
 //! `reqwest` builds each client (hf-fm's, `hf-hub`'s and `hf-xet`'s) from
 //! `rustls::crypto::aws_lc_rs::default_provider()` unless a process-wide
-//! provider was installed. `Cargo.toml` enables `rustls`'s
-//! `prefer-post-quantum` so that provider offers the hybrid `X25519MLKEM768`
-//! first; this test fails if a feature or lockfile change drops it.
+//! provider was installed. From `rustls` 0.23.48 that provider offers the
+//! hybrid `X25519MLKEM768` first, and `Cargo.toml` floors `rustls` at 0.23.49;
+//! this test fails if a lockfile or provider change ever loses the order.
 
 use rustls::NamedGroup;
 

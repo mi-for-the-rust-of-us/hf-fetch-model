@@ -22,21 +22,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Every HTTPS connection now offers the post-quantum hybrid
   `X25519MLKEM768` first** (classical `X25519` plus ML-KEM-768, against
-  "record now, decrypt later"). `rustls`'s `prefer-post-quantum` feature
-  is on, so the Hub API, `hf-hub` and Xet downloads (all built on the same
-  `rustls` provider) put it ahead of `X25519`. Until now hf-fm offered it
-  last, so a server that supports the hybrid without insisting on it got
-  classical `X25519`; now it gets the hybrid. Most of HuggingFace's
-  servers already insisted, through a HelloRetryRequest, so with them the
-  protection is the same and the retry is gone: one round trip on the
-  first handshake with each host, per HTTP client, about 14 ms to
-  `huggingface.co` and the CDN and 90 ms to `cas-server.xethub.hf.co` from
-  the maintainer's machine. A server without the hybrid still gets
-  `X25519` (the legacy `cdn-lfs.hf.co` does). Library users pick this up
-  through Cargo's feature unification, with no code change, unless their
-  program installs its own process-wide `CryptoProvider` or gives
-  `reqwest` its own `rustls` configuration; a new test fails if the order
-  is ever lost.
+  "record now, decrypt later"). The `rustls` floor in `Cargo.toml` rises
+  from 0.23.46 to 0.23.49: from 0.23.48 the `aws-lc-rs` provider that the
+  Hub API, `hf-hub` and Xet downloads are all built on puts the hybrid
+  first. Up to 0.23.47 that took `rustls`'s `prefer-post-quantum` feature,
+  which no crate in hf-fm's graph enabled, so the builds of 0.11.3 to
+  0.14.0 from their published lockfiles offered it last: a server that
+  supports the hybrid without insisting on it got classical `X25519`.
+  Most of HuggingFace's servers insisted, through a HelloRetryRequest, at
+  the cost of one round trip on the first handshake with each host, per
+  HTTP client: about 14 ms to `huggingface.co` and the CDN and 90 ms to
+  `cas-server.xethub.hf.co` from the maintainer's machine. Now all of them
+  get the hybrid in one round trip. A server without it gets a classical
+  group, P-384 first since 0.23.49 (the legacy `cdn-lfs.hf.co` does).
+  Library users get this through the floor, with no code change, unless
+  their program installs its own process-wide `CryptoProvider` or gives
+  `reqwest` its own `rustls` configuration; a new test fails if the
+  order is ever lost.
+- **`Cargo.lock`: `rustls` 0.23.49, `anamnesis` 0.7.12, `tokio` 1.54.2,
+  `tracing` 0.1.45 and `tracing-subscriber` 0.3.24**, Dependabot's
+  [#41](https://github.com/mi-for-the-rust-of-us/hf-fetch-model/pull/41),
+  taken byte for byte. `anamnesis` 0.7.12 moved `float8` to its
+  dev-dependencies, so it leaves the lockfile.
 
 ### Fixed
 
