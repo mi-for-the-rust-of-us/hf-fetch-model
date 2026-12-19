@@ -60,33 +60,34 @@ jobs:
       - run: cargo test --locked --all-features
 
   msrv:
-    name: MSRV (1.91)
+    name: MSRV (1.95)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The manifest declares `rust-version = "1.91"`. Every other job above
+      # The manifest declares `rust-version = "1.95"`. Every other job above
       # runs rolling `stable`, which cannot prove that claim in either
-      # direction: newer compilers accept code 1.91 rejects, and clippy lints
+      # direction: newer compilers accept code 1.95 rejects, and clippy lints
       # drift both ways across releases (this lane was added after
       # `clippy::similar_names` was found firing on 1.88 but not on stable).
       #
-      # The floor moved 1.88 -> 1.91 when hf-fm adopted `hf-hub` 1.0, which
-      # takes a mandatory `hf-xet` dependency. Note that `cargo`'s own MSRV
-      # check UNDER-REPORTS the real floor here: it only knows about declared
-      # `rust-version` fields, which pointed at 1.89 (`konst ^0.4` and
-      # `redb ^3.1`, reached via `xet-runtime` / `xet-client`). But
-      # `xet-core-structures` declares no `rust-version` at all and calls
-      # `str::floor_char_boundary`, stable only since 1.91 — so a build at
-      # 1.89 or 1.90 fails with E0658 that `cargo` never predicted.
-      #
-      # THE FLOOR WAS ESTABLISHED BY BISECTION, NOT BY DECLARATION: 1.90
-      # fails, 1.91 passes. Re-bisect rather than trusting `cargo` the next
-      # time a dependency in this subtree moves.
+      # THE FLOOR IS SET BY WHAT A FRESH RESOLVE BUILDS, NOT BY DECLARATIONS
+      # OR BY THIS LOCKFILE. It moved 1.88 -> 1.91 with `hf-hub` 1.0, whose
+      # mandatory `hf-xet` reaches `xet-core-structures`, which declares no
+      # `rust-version` and calls `str::floor_char_boundary` (1.91): cargo
+      # predicted 1.89, bisection found 1.91. It moved 1.91 -> 1.95 in 0.14.2
+      # for the same reason one level up: `hf-xet` declares no `rust-version`,
+      # so a fresh resolve takes `hf-xet` 1.7+ (1.8.2 on 2026-12-19), which
+      # needs `sysinfo` ^0.39, and every `sysinfo` 0.39.x requires 1.95. This
+      # lane passed on 1.91 throughout, because `--locked` keeps `hf-xet`
+      # 1.6.0 and `sysinfo` 0.38; `cargo add hf-fetch-model` and
+      # `cargo install` without `--locked` failed below 1.95. Re-check with
+      # a fresh resolve (delete Cargo.lock, `cargo +<floor> check
+      # --all-targets --all-features`) whenever this subtree moves.
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (v1)
         with:
-          toolchain: "1.91"
+          toolchain: "1.95"
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings

@@ -3,7 +3,7 @@
 [![CI](https://github.com/mi-for-the-rust-of-us/hf-fetch-model/actions/workflows/ci.yml/badge.svg)](https://github.com/mi-for-the-rust-of-us/hf-fetch-model/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/hf-fetch-model)](https://crates.io/crates/hf-fetch-model)
 [![docs.rs](https://img.shields.io/docsrs/hf-fetch-model)](https://docs.rs/hf-fetch-model)
-[![Rust](https://img.shields.io/badge/rust-1.91%2B-orange)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-1.95%2B-orange)](https://www.rust-lang.org)
 [![License](https://img.shields.io/crates/l/hf-fetch-model)](LICENSE-MIT)
 
 A Rust library and CLI for downloading, inspecting and managing HuggingFace models, and the cache they live in. Multi-connection parallel downloads, file filtering, checksum verification and retry; remote tensor-header inspection (`.safetensors`, NumPy `.npz`, `.gguf`, PyTorch `.pth`), structural comparison and GPU-fit planning, all without downloading weight data; and a cache you can measure, verify against the Hub, deduplicate, and move to another disk while every tool still finds it.

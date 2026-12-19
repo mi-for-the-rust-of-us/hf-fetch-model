@@ -28,6 +28,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Minimum Rust version 1.91 → 1.95.** 1.91 held only with this
+  repository's lockfile: a fresh resolve, which is what `cargo add
+  hf-fetch-model` and `cargo install hf-fetch-model` without `--locked`
+  do, takes `hf-xet` 1.8.2 through `hf-hub` 1.0, which needs `sysinfo`
+  0.39, and every `sysinfo` 0.39.x requires Rust 1.95. Built from a fresh
+  resolve, `cargo +1.91 check` stopped with `sysinfo@0.39.6 requires rustc
+  1.95`, and `cargo +1.95 check --all-targets --all-features` passes.
+  `hf-xet` declares no `rust-version`, so cargo's MSRV-aware resolver
+  cannot steer around it, and the CI lane, which builds `--locked` with
+  `hf-xet` 1.6.0 and `sysinfo` 0.38, could not see it. Found while
+  reviewing the organisation page; candle-mi, hf-fm's one library
+  consumer, already requires 1.95 for this reason, so it loses nothing.
+  The CI `MSRV` lane, the README badge and the FAQ move to 1.95, and the
+  lane's comment says how to re-check from a fresh resolve.
+
 - **`anamnesis` bumped `0.7.12` → `0.7.13`**, and `Cargo.toml` now requires
   it (from `0.7.11`). One pickup for hf-fm: a `GGUF` holding a `PTQ1_0`
   tensor (`ggml_type` 143, ternary weights with one `f16` scale per 128, at
