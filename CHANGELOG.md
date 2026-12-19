@@ -21,10 +21,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connecting. Each fails unless `X25519MLKEM768` is offered first, so a
   `reqwest`, `hf-hub` or `hf-xet` release that picked another provider, or
   set up its own `rustls`, would be caught, where the 0.14.1 test only read
-  the provider's list. `deny.toml` now allows a single `reqwest` and a single `rustls`,
-  bans `ring`, `native-tls`, `openssl` and `openssl-sys`, and denies the
-  `fips` features of `rustls` and `aws-lc-rs` (and `rustls`'s `ring`), so
-  CI's `deny` job names the cause.
+  the provider's list. `deny.toml` now allows a single `reqwest` and a
+  single `rustls`, bans `ring`, `native-tls`, `openssl` and `openssl-sys`,
+  and denies the `fips` features of `rustls` and `aws-lc-rs` (and
+  `rustls`'s `ring`), so CI's `deny` job names the cause.
+
+### Changed
+
+- **`anamnesis` bumped `0.7.12` → `0.7.13`**, and `Cargo.toml` now requires
+  it (from `0.7.11`). One pickup for hf-fm: a `GGUF` holding a `PTQ1_0`
+  tensor (`ggml_type` 143, ternary weights with one `f16` scale per 128, at
+  1.75 bits per weight, added to ggml on 2026-12-14) used to be refused
+  while anamnesis read its tensor-info table, so `inspect` could not open
+  the file at all. `hf-fm inspect prism-ml/Ternary-Bonsai-2-27B-gguf
+  Ternary-Bonsai-2-27B-PTQ1_0.gguf` failed with `unknown ggml_type
+  discriminant 143`; it now lists the 851 tensors (402 of them `PTQ1_0`,
+  26.90B params), each at 28 bytes per 128 elements. `GgufType` is
+  `#[non_exhaustive]` and hf-fm only prints a dtype's name, so no code
+  changes here. anamnesis's other changes are dequantisation, which hf-fm
+  does not call, and a `serde_json` floor hf-fm already has. anamnesis
+  0.7.13 declares Rust 1.88, below hf-fm's 1.91.
+- **`Cargo.lock`: `rustix` 1.1.4 → 1.1.6**, for
+  [RUSTSEC-2026-0486](https://rustsec.org/advisories/RUSTSEC-2026-0486)
+  (informational, unsound: its `xattr` functions mark unwritten bytes as
+  initialised when given a zero-length buffer). It arrives on Unix only,
+  through `tempfile`, and hf-fm calls none of those functions;
+  `cargo audit` only warned. A targeted `cargo update` moved seven
+  `windows-sys` users from 0.61.2 back to 0.52.0, so the lockfile was edited
+  by hand to move `rustix` alone.
 
 ## [0.14.1] — Post-quantum key exchange first
 
