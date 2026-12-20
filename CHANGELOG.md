@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.2] — The post-quantum order checked on the wire, and a minimum Rust version that holds
+
 ### Added
 
 - **The post-quantum order is now checked on the wire, and the TLS stack
