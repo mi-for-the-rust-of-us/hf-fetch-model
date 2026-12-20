@@ -28,6 +28,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`hf-xet` 1.6.0 → 1.8.2 in `Cargo.lock`, so CI tests what a new
+  install gets, and `deny.toml` ignores nothing again.** The lockfile had
+  stayed on 1.6.0 because 1.8 needs Rust 1.95; with the minimum now 1.95
+  (below), a fresh resolve takes 1.8.2, and so does CI. `hf-xet` 1.8.2
+  replaces `chrono` and `humantime` with `jiff`
+  ([xet-core#1107](https://github.com/huggingface/xet-core/pull/1107)), so
+  the two "unmaintained" advisories that were the last entries of
+  `deny.toml`'s `ignore` list,
+  [RUSTSEC-2026-0542](https://rustsec.org/advisories/RUSTSEC-2026-0542)
+  (`humantime`) and
+  [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543)
+  (`chrono`), no longer apply, and `cargo audit` reports no warning. The
+  update moves the `xet-*` crates, `sysinfo` 0.38 → 0.39 and `hyper`
+  1.11 → 1.13; `windows-sys` did not move. The wire test still finds
+  `X25519MLKEM768` first in `hf-xet`'s `ClientHello`, and a real Xet
+  download was checked against its SHA-256.
+
 - **Minimum Rust version 1.91 → 1.95.** 1.91 held only with this
   repository's lockfile: a fresh resolve, which is what `cargo add
   hf-fetch-model` and `cargo install hf-fetch-model` without `--locked`
