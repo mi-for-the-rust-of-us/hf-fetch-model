@@ -123,9 +123,10 @@ pub enum FetchError {
     /// names the format. The message is worded for any of them.
     #[error("failed to inspect {filename}: {reason}")]
     SafetensorsHeader {
-        /// The filename whose header failed to parse.
+        /// The file that could not be inspected.
         filename: String,
-        /// Description of the parse failure.
+        /// Why: the parse failure, which names the format, or the missing
+        /// cache entry.
         reason: String,
     },
 

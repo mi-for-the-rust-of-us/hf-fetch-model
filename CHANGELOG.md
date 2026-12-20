@@ -53,8 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolve, `cargo +1.91 check` stopped with `sysinfo@0.39.6 requires rustc
   1.95`, and `cargo +1.95 check --all-targets --all-features` passes.
   `hf-xet` declares no `rust-version`, so cargo's MSRV-aware resolver
-  cannot steer around it, and the CI lane, which builds `--locked` with
-  `hf-xet` 1.6.0 and `sysinfo` 0.38, could not see it. Found while
+  cannot steer around it, and the CI lane, which built `--locked` against
+  `hf-xet` 1.6.0 and `sysinfo` 0.38 until the lockfile moved (above), could
+  not see it. Found while
   reviewing the organisation page; candle-mi, hf-fm's one library
   consumer, already requires 1.95 for this reason, so it loses nothing.
   The CI `MSRV` lane, the README badge and the FAQ move to 1.95, and the
@@ -72,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#[non_exhaustive]` and hf-fm only prints a dtype's name, so no code
   changes here. anamnesis's other changes are dequantisation, which hf-fm
   does not call, and a `serde_json` floor hf-fm already has. anamnesis
-  0.7.13 declares Rust 1.88, below hf-fm's 1.91.
+  0.7.13 declares Rust 1.88, below hf-fm's minimum.
 - **`Cargo.lock`: `rustix` 1.1.4 → 1.1.6**, for
   [RUSTSEC-2026-0486](https://rustsec.org/advisories/RUSTSEC-2026-0486)
   (informational, unsound: its `xattr` functions mark unwritten bytes as

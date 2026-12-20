@@ -1,7 +1,7 @@
 # Rust Ecosystem Comparison
 
 **Date surveyed:** December 2026
-**hf-fetch-model version at survey:** v0.13.1 (hf-fm's own entries updated for v0.14.0 on 2026-12-07; the other tools are as surveyed)
+**hf-fetch-model version at survey:** v0.13.1 (hf-fm's own entries updated for v0.14.0 on 2026-12-07 and for v0.14.2 on 2026-12-20; the other tools are as surveyed)
 **Scope:** Rust crates and binaries only. Python tooling (`huggingface-cli`/`hf`, `accelerate`, `hf-mem`) is out of scope for the matrix by design: this comparison exists to help downstream Rust consumers evaluate alternatives in their own ecosystem. A few Python analogs are named in prose as cross-ecosystem context, but they are never scored in the matrix.
 
 > **Revision note (December 2026).** Re-baselined from v0.12.2 to v0.13.1, and every competitor re-checked against crates.io, GitHub and, where a claim needed it, the tool's source or README. Items verified only from a README are marked so.
@@ -53,7 +53,7 @@
 9. **Status** — per-repo file-level cache state (Complete / Partial / Missing / Excluded), with per-file partial attribution, `--json`, a `du` index as argument, and `TARGET MISSING` for a dangling link (`--strict` exits non-zero on one, v0.14.0).
 10. **ListFiles** — remote file listing with sizes + SHA256, optional `--show-cached` cross-reference, `--json`.
 11. **Discover** — `model_type` grouping over the local cache and Hub discovery of new families. **`quants`** aggregates a base model's quantized sibling repos: it finds them by name and confirms them by GGUF metadata backlinks.
-12. **Lib** — embeddable Rust library API, consumed by `candle-mi`. Built on `hf-hub` 1.0, `anamnesis` 0.7.11 (tensor-format parsers) and `hypomnesis` 0.2.15 (GPU memory, used by the CLI). The inspect entry points have `_with_config` twins that honour a `FetchConfig`'s token, revision and output directory (v0.12.3), and every cache command has its library half (`cache::plan_dedupe` / `apply_dedupe`, `cache::plan_move` / `cache::plan_relink` / `apply_move`, `cache::relocated_target_missing`, `cache::relocated_volume_connected`, …).
+12. **Lib** — embeddable Rust library API, consumed by `candle-mi`. Built on `hf-hub` 1.0, `anamnesis` 0.7.13 (tensor-format parsers) and `hypomnesis` 0.2.16 (GPU memory, used by the CLI). The inspect entry points have `_with_config` twins that honour a `FetchConfig`'s token, revision and output directory (v0.12.3), and every cache command has its library half (`cache::plan_dedupe` / `apply_dedupe`, `cache::plan_move` / `cache::plan_relink` / `apply_move`, `cache::relocated_target_missing`, `cache::relocated_volume_connected`, …).
 13. **VRAMFit** — "does this model fit on my GPU?" from metadata only (no weight download). See the dedicated section below.
     - **`inspect --check-gpu`:** v0.10.1. KV-cache budgeting at `--context N` and hybrid Mamba/attention accounting came in v0.10.4, and a `Spilling:` capability line in v0.12.0.
     - **`quants --fits <SIZE> [--reserve <SIZE>]`:** v0.12.1. An offload-aware plan across quantized siblings, which reads real `.gguf` headers for over-budget candidates.

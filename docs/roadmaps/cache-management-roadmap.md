@@ -1036,7 +1036,7 @@ hf-fm du [--strict]
 
 ---
 
-### v0.14.0 — `cache move --relink`, and junctions that follow their disk
+### v0.14.0 — `cache move --relink`, and junctions that follow their disk ✓
 
 **Status: shipped** as v0.14.0 on 2026-12-07 (tag `v0.14.0` on `9dbc9cc`), after the maintainer relinked the two repos of the note on the real cache (below). Implemented the same day along the *Implementation plan* below, with the notes and measurements after it. v0.13.1 shipped on 2026-12-05. The design was reviewed on 2026-12-07 against the code and the tools it depends on, and the maintainer confirmed its decisions the same day (below). The spike (item 3) passed the same day, so item 2 is in: its results are under *Spike results*, and the fixes they call for are part of item 2.
 
@@ -1138,7 +1138,7 @@ End to end, before commit 8, with a release build in a temp `HF_HOME`: the note 
 
 ---
 
-### v0.14.1 — Offer the post-quantum hybrid `X25519MLKEM768` first
+### v0.14.1 — Offer the post-quantum hybrid `X25519MLKEM768` first ✓
 
 **Theme.** Have every TLS connection hf-fm makes use the hybrid key exchange `X25519MLKEM768` (classical `X25519` plus ML-KEM-768) wherever the server supports it. Every published lockfile from v0.11.3 to v0.14.0 pins `rustls` 0.23.43 to 0.23.47, where the provider `reqwest` builds every client from (hf-fm's, hf-hub's and hf-xet's; one `rustls` in the graph, no process-wide provider installed) offered the groups as `X25519, secp256r1, secp384r1, X25519MLKEM768`. Putting the hybrid first took `rustls`'s `prefer-post-quantum`, one of its default features, and no crate in the graph enables those (hf-fm's v0.12.4 floor, `reqwest`, `hyper-rustls`, `tokio-rustls` and `rustls-platform-verifier` all turn them off).
 
@@ -1163,6 +1163,24 @@ So the servers already asked for the hybrid, and got it; what changes is that hf
 **Library users** get the order through the floor: any graph containing hf-fm 0.14.1 resolves `rustls` 0.23.49 or later, candle-mi included. A program that installs its own process-wide `CryptoProvider`, or hands `reqwest` its own `rustls` configuration, keeps its own order.
 
 **Out of scope:** post-quantum certificates (the servers' are classical), the pure `MLKEM768` group, `SECP384R1MLKEM1024` (new in 0.23.49, not in the defaults), and a `rustls` `ClientConfig` of hf-fm's own.
+
+**Status: shipped** as v0.14.1 on 2026-12-19 (tag `v0.14.1`, published through Trusted Publishing).
+
+---
+
+### v0.14.2 — The post-quantum order checked on the wire, and a minimum Rust version that holds
+
+**Theme.** A patch of follow-ups to v0.14.1, each found by checking a claim rather than by a report.
+
+| Item | Scope |
+|---|---|
+| The order, on the wire | `tests/tls.rs` reads, on a loopback listener, the `ClientHello` that `build_client`, `hf-hub`'s two clients and `hf-xet`'s send (`hf-xet` through a mock Hub, in a child process with a scratch `HF_HOME`), and fails unless `X25519MLKEM768` comes first. v0.14.1's test read only the provider's list. |
+| One TLS stack, in `deny.toml` | One `reqwest`, one `rustls`; `ring`, `native-tls`, `openssl` and `openssl-sys` banned; the `fips` features of `rustls` and `aws-lc-rs`, and `rustls`'s `ring`, denied. |
+| `anamnesis` 0.7.13 | `inspect` opens a `GGUF` holding `PTQ1_0` (`ggml_type` 143): `prism-ml/Ternary-Bonsai-2-27B-gguf` failed with `unknown ggml_type discriminant 143`, and now lists its 851 tensors. |
+| `rustix` 1.1.6 | RUSTSEC-2026-0486 (informational, unsound), Unix only through `tempfile`; the lockfile edited by hand so that `windows-sys` stays at 0.61.2. |
+| The error message | `FetchError::SafetensorsHeader` reads `failed to inspect <file>: <reason>` for every format, no longer `safetensors header error for` (the 2026-10-01 dogfooding note, section 1). |
+| MSRV 1.91 → 1.95 | 1.91 held only with this repository's lockfile: a fresh resolve takes `hf-xet` 1.8.2, whose `sysinfo` 0.39 needs 1.95, and `hf-xet` declares no `rust-version`. Found by building a fresh resolve while reviewing the organisation page. |
+| `hf-xet` 1.6.0 → 1.8.2 | Now that 1.95 allows it, CI tests what a new install gets. 1.8.2 drops `chrono` and `humantime` (xet-core#1107), so `deny.toml`'s `ignore` list is empty again. Checked by a real Xet download against its SHA-256. |
 
 **Status: ready for release; tag pending.**
 

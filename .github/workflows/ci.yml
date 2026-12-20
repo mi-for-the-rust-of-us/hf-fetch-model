@@ -80,11 +80,12 @@ jobs:
       # for the same reason one level up: `hf-xet` declares no `rust-version`,
       # so a fresh resolve takes `hf-xet` 1.7+ (1.8.2 on 2026-12-19), which
       # needs `sysinfo` ^0.39, and every `sysinfo` 0.39.x requires 1.95. This
-      # lane passed on 1.91 throughout, because `--locked` keeps `hf-xet`
-      # 1.6.0 and `sysinfo` 0.38; `cargo add hf-fetch-model` and
-      # `cargo install` without `--locked` failed below 1.95. Re-check with
-      # a fresh resolve (delete Cargo.lock, `cargo +<floor> check
-      # --all-targets --all-features`) whenever this subtree moves.
+      # lane passed on 1.91 throughout, because `--locked` kept `hf-xet`
+      # 1.6.0 and `sysinfo` 0.38 (the lockfile took 1.8.2 in 0.14.2 too);
+      # `cargo add hf-fetch-model` and `cargo install` without `--locked`
+      # failed below 1.95. Re-check with a fresh resolve (delete Cargo.lock,
+      # `cargo +<floor> check --all-targets --all-features`) whenever this
+      # subtree moves.
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (v1)
         with:
           toolchain: "1.95"
