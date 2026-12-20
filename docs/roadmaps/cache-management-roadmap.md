@@ -1168,7 +1168,7 @@ So the servers already asked for the hybrid, and got it; what changes is that hf
 
 ---
 
-### v0.14.2 — The post-quantum order checked on the wire, and a minimum Rust version that holds
+### v0.14.2 — The post-quantum order checked on the wire, and a minimum Rust version that holds ✓
 
 **Theme.** A patch of follow-ups to v0.14.1, each found by checking a claim rather than by a report.
 
@@ -1181,8 +1181,9 @@ So the servers already asked for the hybrid, and got it; what changes is that hf
 | The error message | `FetchError::SafetensorsHeader` reads `failed to inspect <file>: <reason>` for every format, no longer `safetensors header error for` (the 2026-10-01 dogfooding note, section 1). |
 | MSRV 1.91 → 1.95 | 1.91 held only with this repository's lockfile: a fresh resolve takes `hf-xet` 1.8.2, whose `sysinfo` 0.39 needs 1.95, and `hf-xet` declares no `rust-version`. Found by building a fresh resolve while reviewing the organisation page. |
 | `hf-xet` 1.6.0 → 1.8.2 | Now that 1.95 allows it, CI tests what a new install gets. 1.8.2 drops `chrono` and `humantime` (xet-core#1107), so `deny.toml`'s `ignore` list is empty again. Checked by a real Xet download against its SHA-256. |
+| Dogfooding notes published | Fourteen notes in `docs/dogfooding-feedbacks/`, with a README giving each one's status, so the CHANGELOG's and this roadmap's links to them resolve. The package leaves the folder out. |
 
-**Status: ready for release; tag pending.**
+**Status: shipped** as v0.14.2 on 2026-12-20 (tag `v0.14.2`, published through Trusted Publishing).
 
 ---
 
