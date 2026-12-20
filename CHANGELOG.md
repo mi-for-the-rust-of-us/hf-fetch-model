@@ -82,6 +82,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cargo audit` only warned. A targeted `cargo update` moved seven
   `windows-sys` users from 0.61.2 back to 0.52.0, so the lockfile was edited
   by hand to move `rustix` alone.
+- **The dogfooding notes are published in the repository.** Fourteen notes
+  in [`docs/dogfooding-feedbacks/`](docs/dogfooding-feedbacks/README.md),
+  written between April and December 2026 while using hf-fm for real work,
+  are now tracked, so the CHANGELOG's and roadmap's links to them resolve.
+  A README there says they are dated records of the version each names,
+  and gives each note's status today. Line links are pinned to the tag of
+  that version. The package leaves the folder out (`exclude` in
+  `Cargo.toml`).
 
 ### Fixed
 

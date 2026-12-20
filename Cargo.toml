@@ -10,6 +10,9 @@ documentation = "https://docs.rs/hf-fetch-model"
 keywords = ["huggingface", "safetensors", "gguf", "cache", "download"]
 categories = ["command-line-utilities", "filesystem", "network-programming", "science"]
 default-run = "hf-fetch-model"
+# The dogfooding notes are records for the repository, not for the package:
+# about 200 KiB that a crate user never reads.
+exclude = ["docs/dogfooding-feedbacks/"]
 
 [features]
 default = []
