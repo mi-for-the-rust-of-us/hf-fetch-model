@@ -5247,6 +5247,58 @@ const fn pluralize<'a>(n: usize, singular: &'a str, plural: &'a str) -> &'a str 
     if n == 1 { singular } else { plural }
 }
 
+/// Names, on stderr, the `.safetensors` files a repo-level read left out
+/// because the repo's `model.safetensors.index.json` does not name them.
+///
+/// Prints nothing when `left_out` is empty; see [`left_out_note`] for the
+/// wording. The note goes to stderr so that stdout stays pure `JSON` under
+/// `--json`.
+fn print_left_out_note(repo_id: Option<&str>, left_out: &[inspect::LeftOutFile]) {
+    let files: Vec<(&str, Option<u64>)> = left_out
+        .iter()
+        // BORROW: explicit .as_str() instead of Deref coercion
+        .map(|f| (f.filename.as_str(), f.size))
+        .collect();
+    if let Some(note) = left_out_note(repo_id, &files) {
+        eprintln!("{note}");
+    }
+}
+
+/// The note [`print_left_out_note`] prints for `files`, given as
+/// `(filename, size)`, or `None` when there are none.
+///
+/// `repo_id` is given when the command reads more than one repo (`diff`), so
+/// the note says which one. At most [`LEFT_OUT_NAMES_SHOWN`] names are
+/// listed, after the files' total size when every size is known.
+fn left_out_note(repo_id: Option<&str>, files: &[(&str, Option<u64>)]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let n = files.len();
+    let sizes: Option<u64> = files.iter().map(|(_, size)| *size).sum();
+    let total = sizes.map_or_else(String::new, |s| format!(" ({})", format_size(s)));
+    let scope = repo_id.map_or_else(String::new, |r| format!(" in {r}"));
+    let names: Vec<&str> = files
+        .iter()
+        .take(LEFT_OUT_NAMES_SHOWN)
+        .map(|(name, _)| *name)
+        .collect();
+    let more = n.saturating_sub(LEFT_OUT_NAMES_SHOWN);
+    let tail = if more == 0 {
+        String::new()
+    } else {
+        format!(" and {more} more")
+    };
+    Some(format!(
+        "Left out {n} {}{total} not named by model.safetensors.index.json{scope}: {}{tail}",
+        pluralize(n, "file", "files"),
+        names.join(", ")
+    ))
+}
+
+/// The most file names [`left_out_note`] lists before "and N more".
+const LEFT_OUT_NAMES_SHOWN: usize = 3;
+
 /// Formats a file-count parenthetical with correct singular/plural form.
 ///
 /// Returns `"(1 file)"` for `n == 1` and `"(N files)"` otherwise.
@@ -8139,8 +8191,10 @@ fn confirm_prompt(message: &str) -> bool {
 
 /// Collects all tensors from a repo into a name-keyed map.
 ///
-/// Inspects all `.safetensors` files (cached or remote) and flattens
-/// tensors across shards into a single `HashMap`.
+/// Inspects the repo's `.safetensors` files (cached or remote) and flattens
+/// tensors across shards into a single `HashMap`. When the repo has a
+/// `model.safetensors.index.json`, only the shards it names are read, and
+/// the files it leaves out are named on stderr.
 fn collect_repo_tensors(
     repo_id: &str,
     revision: Option<&str>,
@@ -8148,7 +8202,9 @@ fn collect_repo_tensors(
     cached: bool,
 ) -> Result<HashMap<String, inspect::TensorInfo>, FetchError> {
     let results: Vec<(String, inspect::SafetensorsHeaderInfo)> = if cached {
-        inspect::inspect_repo_safetensors_cached(repo_id, revision)?
+        let detailed = inspect::inspect_repo_safetensors_cached_detailed(repo_id, revision)?;
+        print_left_out_note(Some(repo_id), &detailed.left_out);
+        detailed.shards
     } else {
         // BORROW: explicit String::from for Option<&str> → Option<String>
         let token = token.map(String::from);
@@ -8158,12 +8214,14 @@ fn collect_repo_tensors(
             source: e,
         })?;
         // BORROW: explicit .as_deref() for Option<String> → Option<&str>
-        let remote_results = rt.block_on(inspect::inspect_repo_safetensors(
+        let remote_results = rt.block_on(inspect::inspect_repo_safetensors_detailed(
             repo_id,
             token.as_deref(),
             revision,
         ))?;
+        print_left_out_note(Some(repo_id), &remote_results.left_out);
         remote_results
+            .shards
             .into_iter()
             .map(|(name, info, _source)| (name, info))
             .collect()
@@ -11568,7 +11626,9 @@ fn run_inspect_repo(
             return Ok(());
         }
 
-        let results = inspect::inspect_repo_safetensors_cached(repo_id, revision)?;
+        let detailed = inspect::inspect_repo_safetensors_cached_detailed(repo_id, revision)?;
+        print_left_out_note(None, &detailed.left_out);
+        let results = detailed.shards;
         if results.is_empty() {
             println!("No cached .safetensors files found for {repo_id}.");
             println!("Hint: use `hf-fm list-files {repo_id}` to see available file types");
@@ -11628,11 +11688,13 @@ fn run_inspect_repo(
     }
 
     // BORROW: explicit .as_deref() for Option<String> → Option<&str>
-    let results = rt.block_on(inspect::inspect_repo_safetensors(
+    let detailed = rt.block_on(inspect::inspect_repo_safetensors_detailed(
         repo_id,
         token.as_deref(),
         revision,
     ))?;
+    print_left_out_note(None, &detailed.left_out);
+    let results = detailed.shards;
 
     if results.is_empty() {
         println!("No .safetensors files found in {repo_id}.");
@@ -16483,6 +16545,51 @@ More content.
         assert!(
             size_line.ends_with("(BF16)"),
             "Size line must annotate the dequantised side with `(BF16)`, got: {size_line}"
+        );
+    }
+    #[test]
+    fn left_out_note_is_empty_without_files() {
+        assert_eq!(left_out_note(None, &[]), None);
+    }
+
+    #[test]
+    fn left_out_note_names_one_file_with_its_size() {
+        assert_eq!(
+            left_out_note(None, &[("original/model.safetensors", Some(2048))]).as_deref(),
+            Some(
+                "Left out 1 file (2.0 KiB) not named by model.safetensors.index.json: \
+                 original/model.safetensors"
+            )
+        );
+    }
+
+    #[test]
+    fn left_out_note_names_three_then_counts_the_rest() {
+        let files = [
+            ("original/a.safetensors", Some(1)),
+            ("original/b.safetensors", Some(2)),
+            ("original/c.safetensors", Some(3)),
+            ("original/d.safetensors", Some(4)),
+            ("original/e.safetensors", Some(5)),
+        ];
+        assert_eq!(
+            left_out_note(Some("org/model"), &files).as_deref(),
+            Some(
+                "Left out 5 files (15 B) not named by model.safetensors.index.json in org/model: \
+                 original/a.safetensors, original/b.safetensors, original/c.safetensors \
+                 and 2 more"
+            )
+        );
+    }
+
+    #[test]
+    fn left_out_note_drops_the_total_when_a_size_is_unknown() {
+        let files = [("a.safetensors", Some(1)), ("b.safetensors", None)];
+        assert_eq!(
+            left_out_note(None, &files).as_deref(),
+            Some(
+                "Left out 2 files not named by model.safetensors.index.json: a.safetensors, b.safetensors"
+            )
         );
     }
 }

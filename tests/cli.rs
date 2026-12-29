@@ -3359,6 +3359,10 @@ fn diff_cached_collapse_json_is_additive() {
     // --cached) unlike an arbitrary pair of whatever happens to be cached.
     // The exact counts below are live-verified against the real Hub state;
     // if the upstream repos ever change shape, this test is the tripwire.
+    // Both repos keep a second copy of their weights in `original/`, which
+    // their shard index does not name; until v0.14.3 diff read it too and
+    // reported 408 only-B tensors in 31 patterns, 180 of those tensors and
+    // 12 of those patterns being that copy's `block.{N}` names.
     let (stdout, stderr, success) = run(hf_fm().args([
         "diff",
         "openai/gpt-oss-20b",
@@ -3367,6 +3371,19 @@ fn diff_cached_collapse_json_is_additive() {
         "--json",
     ]));
     assert!(success, "diff --collapse --json should succeed: {stderr}");
+    for note in [
+        "Left out 1 file (12.82 GiB) not named by model.safetensors.index.json \
+         in openai/gpt-oss-20b: original/model.safetensors\n",
+        "Left out 7 files (60.77 GiB) not named by model.safetensors.index.json \
+         in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, \
+         original/model--00002-of-00007.safetensors, \
+         original/model--00003-of-00007.safetensors and 4 more\n",
+    ] {
+        assert!(
+            stderr.contains(note),
+            "stderr must name the files the index leaves out, got:\n{stderr}"
+        );
+    }
 
     // REAL validation: `collapsed` is additive — the flat only_a/only_b/differ
     // arrays stay populated exactly as without --collapse, so existing `jq`
@@ -3378,7 +3395,7 @@ fn diff_cached_collapse_json_is_additive() {
         .expect("flat only_b array must still be present under --collapse");
     assert_eq!(
         flat_only_b.len(),
-        408,
+        228,
         "known only-B tensor count for this pair, got:\n{stdout}"
     );
     let collapsed = v
@@ -3397,8 +3414,15 @@ fn diff_cached_collapse_json_is_additive() {
         .expect("collapsed.only_b must be an array");
     assert_eq!(
         collapsed_only_b.len(),
-        31,
+        19,
         "known only-B pattern count for this pair, got:\n{stdout}"
+    );
+    assert!(
+        collapsed_only_b.iter().all(|row| row
+            .get("pattern")
+            .and_then(Value::as_str)
+            .is_some_and(|p| p.starts_with("model.layers.{N}."))),
+        "no pattern may come from the unindexed original/ copy, got:\n{stdout}"
     );
     // Every group row carries the expected shape.
     for row in collapsed_only_b {
@@ -3429,6 +3453,127 @@ fn diff_cached_collapse_human_output_shows_patterns() {
         stdout.contains("model.layers.{N}.mlp.experts"),
         "collapse output should show the known expert-weight pattern, got:\n{stdout}"
     );
+}
+
+// -----------------------------------------------------------------------
+// Repo-level reads follow model.safetensors.index.json (v0.14.3)
+// -----------------------------------------------------------------------
+
+/// A `.safetensors` file holding one `F32` tensor named `name`.
+fn safetensors_named(name: &str) -> Vec<u8> {
+    let header = format!(r#"{{"{name}":{{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}}}"#);
+    let mut file = u64::try_from(header.len())
+        .expect("header length fits u64")
+        .to_le_bytes()
+        .to_vec();
+    file.extend_from_slice(header.as_bytes());
+    file.extend_from_slice(&[0u8; 8]);
+    file
+}
+
+/// Stages `test-org/twin-copy` in `hf_home`, laid out as `openai/gpt-oss-20b`
+/// is: three root shards numbered from `00000`, which the shard index names,
+/// and a second copy of the weights in `original/`, which it does not.
+/// Returns the size of that copy.
+fn stage_twin_copy_repo(hf_home: &std::path::Path) -> usize {
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+    let repo = hf_home.join("hub").join("models--test-org--twin-copy");
+    std::fs::create_dir_all(repo.join("refs")).expect("create refs dir");
+    std::fs::write(repo.join("refs").join("main"), COMMIT).expect("write ref");
+    let snapshot = repo.join("snapshots").join(COMMIT);
+    std::fs::create_dir_all(snapshot.join("original")).expect("create snapshot dir");
+    let shards = [
+        "model-00000-of-00002.safetensors",
+        "model-00001-of-00002.safetensors",
+        "model-00002-of-00002.safetensors",
+    ];
+    let mut weight_map = Vec::new();
+    for (i, shard) in shards.iter().enumerate() {
+        std::fs::write(snapshot.join(shard), safetensors_named(&format!("t{i}")))
+            .expect("write shard");
+        weight_map.push(format!(r#""t{i}":"{shard}""#));
+    }
+    let original = safetensors_named("block.0.attn.qkv.weight");
+    std::fs::write(
+        snapshot.join("original").join("model.safetensors"),
+        &original,
+    )
+    .expect("write original copy");
+    std::fs::write(
+        snapshot.join("model.safetensors.index.json"),
+        format!(
+            r#"{{"metadata":{{}},"weight_map":{{{}}}}}"#,
+            weight_map.join(",")
+        ),
+    )
+    .expect("write index");
+    original.len()
+}
+
+#[test]
+fn inspect_cached_repo_reads_only_the_indexed_shards() {
+    // Until v0.14.3 the `original/` copy was read as a fourth shard, so
+    // `--dtypes` counted 4 tensors and the copy's `block.0...` among them.
+    let dir = temp_hf_home();
+    let original = stage_twin_copy_repo(dir.path());
+    let note = format!(
+        "Left out 1 file ({original} B) not named by model.safetensors.index.json: \
+         original/model.safetensors\n"
+    );
+
+    let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args([
+        "inspect",
+        "test-org/twin-copy",
+        "--cached",
+        "--dtypes",
+    ]));
+    assert!(
+        success,
+        "inspect --cached --dtypes should succeed: {stderr}"
+    );
+    assert!(
+        stdout.contains("aggregated across 3 shards") && stdout.contains("3 tensors"),
+        "only the three indexed shards are read, got:\n{stdout}"
+    );
+    assert_eq!(stderr, note, "stderr names the file left out");
+
+    let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args([
+        "inspect",
+        "test-org/twin-copy",
+        "--cached",
+        "--json",
+    ]));
+    assert!(success, "inspect --cached --json should succeed: {stderr}");
+    assert!(
+        !stdout.contains("original/") && !stdout.contains("block.0"),
+        "the JSON leaves the original/ copy out, got:\n{stdout}"
+    );
+    parse_json(&stdout);
+    assert_eq!(stderr, note, "the note stays on stderr under --json");
+}
+
+#[test]
+fn diff_cached_repo_reads_only_the_indexed_shards() {
+    let dir = temp_hf_home();
+    let original = stage_twin_copy_repo(dir.path());
+
+    let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args([
+        "diff",
+        "test-org/twin-copy",
+        "test-org/twin-copy",
+        "--cached",
+        "--summary",
+    ]));
+    assert!(success, "diff --cached --summary should succeed: {stderr}");
+    assert!(
+        stdout.contains("A: 3 tensors | B: 3 tensors"),
+        "each side counts the three indexed tensors, got:\n{stdout}"
+    );
+    let note = format!(
+        "Left out 1 file ({original} B) not named by model.safetensors.index.json \
+         in test-org/twin-copy: original/model.safetensors\n"
+    );
+    assert_eq!(stderr, format!("{note}{note}"), "one note per side");
 }
 
 #[test]

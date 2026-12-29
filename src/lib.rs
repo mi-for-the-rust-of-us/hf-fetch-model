@@ -83,9 +83,14 @@
 //! Sharded repos (those with `model.safetensors.index.json`) work
 //! transparently: [`inspect_repo_safetensors`] reads every shard's header in
 //! parallel and returns a flat per-file result list, and
-//! [`fetch_shard_index`] reads the index alone. These six, and the
+//! [`fetch_shard_index`] reads the index alone. Since v0.14.3 a repo-level
+//! read follows the index: a `.safetensors` file it does not name, such as
+//! the second copy of the weights `openai/gpt-oss-20b` keeps in `original/`,
+//! is left out, and [`inspect_repo_safetensors_detailed`] returns those
+//! files in a [`RepoSafetensors`] beside the shards. These seven, and the
 //! `config.json` / `adapter_config.json` readers [`fetch_model_config`] and
-//! [`fetch_adapter_config`], each have a `_with_config` twin (v0.12.3) that
+//! [`fetch_adapter_config`], each have a `_with_config` twin (v0.12.3; v0.14.3
+//! for [`inspect_repo_safetensors_detailed`]) that
 //! takes the token, the revision and the cache directory from a
 //! [`FetchConfig`], so a caller that downloads into a custom
 //! [`FetchConfigBuilder::output_dir`] inspects that same cache:
@@ -363,7 +368,7 @@ pub use discover::{DiscoveredFamily, GateStatus, ModelCardMetadata, SearchResult
 pub use download::DownloadOutcome;
 pub use error::{FetchError, FileFailure};
 pub use http_range::{HttpRangeReader, RangeFetcher, RangeReader, RangeStats};
-// The eight cache-first `inspect` entry points that take a repo id, and
+// The nine cache-first `inspect` entry points that take a repo id, and
 // their `_with_config` twins, sit here beside `HttpRangeReader`, the
 // substrate under the remote header reads: a caller scanning the crate root
 // for "inspect a remote file" finds the entry point, not only the substrate
@@ -374,8 +379,11 @@ pub use inspect::{
     fetch_model_config, fetch_model_config_with_config, fetch_shard_index,
     fetch_shard_index_with_config, inspect_gguf, inspect_gguf_with_config, inspect_npz,
     inspect_npz_with_config, inspect_pth, inspect_pth_with_config, inspect_repo_safetensors,
+    inspect_repo_safetensors_detailed, inspect_repo_safetensors_detailed_with_config,
     inspect_repo_safetensors_with_config, inspect_safetensors, inspect_safetensors_with_config,
 };
+// The result types of `inspect_repo_safetensors_detailed` (v0.14.3).
+pub use inspect::{LeftOutFile, RepoSafetensors};
 pub use plan::{DownloadPlan, FilePlan, download_plan};
 pub use progress::{ProgressEvent, ProgressReceiver};
 

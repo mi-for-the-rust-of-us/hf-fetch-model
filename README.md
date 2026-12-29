@@ -208,35 +208,39 @@ $ hf-fm diff RedHatAI/Llama-3.2-1B-Instruct-FP8 casperhansen/llama-3.2-1b-instru
   A: 371 tensors | B: 370 tensors | only-A: 337 | only-B: 336 | differ: 34 | match: 0
 
 $ hf-fm diff openai/gpt-oss-20b openai/gpt-oss-120b --dtypes
+Left out 1 file (12.82 GiB) not named by model.safetensors.index.json in openai/gpt-oss-20b: original/model.safetensors
+Left out 7 files (60.77 GiB) not named by model.safetensors.index.json in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
   A: openai/gpt-oss-20b
   B: openai/gpt-oss-120b
 
-  Dtype  A Tensors     A Size  B Tensors      B Size      Δ Size
-  U8           192  18.91 GiB        288  113.46 GiB  +94.55 GiB
-  BF16         630   6.72 GiB        942    8.07 GiB   +1.35 GiB
-  ──────────────────────────────────────────────────────────────
-  A: 822 tensors, 25.63 GiB | B: 1230 tensors, 121.54 GiB | Δ: +408 tensors, +95.90 GiB
+  Dtype  A Tensors    A Size  B Tensors     B Size       Δ Size
+  U8            96  9.46 GiB        144  56.73 GiB   +47.28 GiB
+  BF16         363  3.36 GiB        543   4.04 GiB  +692.20 MiB
+  ─────────────────────────────────────────────────────────────
+  A: 459 tensors, 12.82 GiB | B: 687 tensors, 60.77 GiB | Δ: +228 tensors, +47.95 GiB
 
 $ hf-fm diff openai/gpt-oss-20b openai/gpt-oss-120b --collapse --limit 3
+Left out 1 file (12.82 GiB) not named by model.safetensors.index.json in openai/gpt-oss-20b: original/model.safetensors
+Left out 7 files (60.77 GiB) not named by model.safetensors.index.json in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
   A: openai/gpt-oss-20b
   B: openai/gpt-oss-120b
 
-  Only in B (408 tensors, 31 patterns):
+  Only in B (228 tensors, 19 patterns):
   Pattern                                           Tensors       Bytes
-  block.{N}.mlp.mlp{N}_weight.blocks                     24   17.80 GiB
   model.layers.{N}.mlp.experts.gate_up_proj_blocks       12   11.87 GiB
   model.layers.{N}.mlp.experts.down_proj_blocks          12    5.93 GiB
-    … showing 3 of 31 (limit 3)
+  model.layers.{N}.mlp.experts.gate_up_proj_scales       12  759.38 MiB
+    … showing 3 of 19 (limit 3)
 
-  Dtype/shape differences (384 tensors, 13 patterns):
+  Dtype/shape differences (192 tensors, 8 patterns):
   Pattern                                           Tensors     A Bytes     B Bytes      Δ Bytes
-  block.{N}.mlp.mlp{N}_weight.blocks                     48    8.90 GiB   35.60 GiB   +26.70 GiB
   model.layers.{N}.mlp.experts.gate_up_proj_blocks       24    5.93 GiB   23.73 GiB   +17.80 GiB
   model.layers.{N}.mlp.experts.down_proj_blocks          24    2.97 GiB   11.87 GiB    +8.90 GiB
-    … showing 3 of 13 (limit 3)
+  model.layers.{N}.mlp.experts.gate_up_proj_scales       24  379.69 MiB    1.48 GiB    +1.11 GiB
+    … showing 3 of 8 (limit 3)
 
   ──────────────────────────────────────────────────────────────────────
-  only-A: 0 tensors (0 patterns) | only-B: 408 tensors (31 patterns) | differ: 384 tensors (13 patterns)
+  only-A: 0 tensors (0 patterns) | only-B: 228 tensors (19 patterns) | differ: 192 tensors (8 patterns)
 
 $ hf-fm diff-config openai/gpt-oss-20b openai/gpt-oss-120b
   A: openai/gpt-oss-20b
@@ -467,7 +471,7 @@ for t in &header.tensors {
 }
 ```
 
-`inspect_safetensors`, `inspect_gguf` and `inspect_pth` take the same arguments, and each reads the local cache first. `inspect_repo_safetensors` reads every shard of a repo, each from the cache when it is there, after listing the repo on the Hub. Each also has a `_with_config` twin that takes a `FetchConfig` instead, whose token, revision and `output_dir` it uses, so a custom cache directory you download into is the one it inspects.
+`inspect_safetensors`, `inspect_gguf` and `inspect_pth` take the same arguments, and each reads the local cache first. `inspect_repo_safetensors` reads every shard of a repo, each from the cache when it is there, after listing the repo on the Hub; since v0.14.3 it reads only the shards the repo's `model.safetensors.index.json` names, and `inspect_repo_safetensors_detailed` also returns the files it left out. Each also has a `_with_config` twin that takes a `FetchConfig` instead, whose token, revision and `output_dir` it uses, so a custom cache directory you download into is the one it inspects.
 
 Filter, progress, auth, and more via the builder — see [Configuration](docs/configuration.md).
 

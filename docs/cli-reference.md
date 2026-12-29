@@ -231,6 +231,8 @@ hf-fm info mistralai/Ministral-3-3B-Instruct-2512 --revision v1.0
 
 For a narrative walkthrough using a real 4-shard model, see the [Inspect tutorial](tutorials/inspect-before-downloading.md). `inspect` covers all four tensor formats remote or cached: `.safetensors` (remote since v0.11.1 via the same `HttpRangeReader` substrate as `.npz`, typically 3–4 total requests: a fixed 2-request access probe plus one or two header fetches, since the header is sequential at the start of the file), NumPy `.npz` (remote since v0.11.0 — a handful of HTTP Range requests fetch the `ZIP` directory and array headers, typically 100–200 KiB even on multi-hundred-MiB archives), `.gguf` (remote since v0.11.2: the front-loaded metadata and tensor-info table, mostly the tokenizer's vocabulary, fetch in under 20 range requests even for a 12 MiB header since v0.12.3's growing read-ahead, with at most the last window, under 1 MiB, running past it), and `.pth` (remote since v0.11.4 — only the `data.pkl` pickle stream inside the `ZIP` archive is fetched via the central directory, e.g. 9 range requests / 132.0 KiB fetched on a 364 MiB `PyTorch` checkpoint). The `Source:` line reports the exact request/byte cost for every format. An unsupported extension is rejected with a clear error.
 
+A repo-level read of `.safetensors` (`inspect <repo>`, `diff`, and `quants`'s safetensors candidates) follows the repo's `model.safetensors.index.json` since v0.14.3: a file the index does not name is left out, and `inspect` and `diff` name it on stderr, so stdout stays pure `JSON` under `--json`. `openai/gpt-oss-20b` is the case in point: it keeps a second copy of its weights in `original/`, so reading every file counted each weight twice (25.63 GiB instead of 12.82 GiB). A repo with no index is read whole, as before.
+
 Gated repos (Meta Llama, Google Gemma, …) need an accepted license plus a token for `inspect`'s Range requests; on a 401/403 the error names the gate and the license URL instead of the raw status (v0.10.5). Note that a gated repo's file *listing* is public — `--list` or `list-files` succeeding does not prove content access. See the [FAQ entry on tokens and gated models](FAQ.md#how-do-i-pass-a-huggingface-token-why-does-a-gated-model-fail).
 
 ```sh
@@ -357,7 +359,7 @@ hf-fm peek some-org/some-model CHANGELOG.md --max 50MiB
 
 ## Diff examples
 
-Gated repos get the same 401/403 diagnosis as `inspect` (v0.10.5): each side is fetched separately, so the error names exactly which repo needs its license accepted.
+Gated repos get the same 401/403 diagnosis as `inspect` (v0.10.5): each side is fetched separately, so the error names exactly which repo needs its license accepted. Each side reads only the shards its `model.safetensors.index.json` names (v0.14.3; see [Inspect examples](#inspect-examples)), and a file left out is named on stderr with the repo it belongs to.
 
 ```sh
 # Compare tensor layouts between two model variants (cache-first)

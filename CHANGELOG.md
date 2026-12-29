@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`inspect_repo_safetensors_detailed`, its `_with_config` twin and
+  `inspect::inspect_repo_safetensors_cached_detailed`** return the shards
+  in a `RepoSafetensors`, beside the `.safetensors` files the index left
+  out (`LeftOutFile`, with the file's size where known). The existing
+  functions keep their signatures and return the shards alone.
+
+### Changed
+
+- **`QuantCandidate::files` leaves out the `.safetensors` files a
+  safetensors candidate's `model.safetensors.index.json` does not name**,
+  so that its size counts each weight once (see Fixed). A GGUF candidate's
+  listing is unchanged, and so is the listing of a candidate whose index
+  cannot be read.
+- **A repo-level read now reads the index when it needs it.** An index
+  that cannot be fetched or parsed, where the file names do not settle
+  which shards to read, fails `inspect <repo>` and `diff` with the error
+  that says so, rather than letting them count every file.
+
+### Fixed
+
+- **A repo-level read of `.safetensors` follows the shard index.** When a
+  repo has a `model.safetensors.index.json`, `inspect <repo>` (its
+  `--dtypes`, `--tree`, `--group-by`, `--limit`, `--check-gpu` and `--json`
+  views), `diff`, and the sizes `quants` gives safetensors candidates read
+  only the shards the index names. Until now they read every `.safetensors`
+  file, so a repo keeping a second copy of its weights counted each weight
+  twice: `openai/gpt-oss-20b`, whose `original/model.safetensors` repeats
+  its three shards under other tensor names, showed 822 tensors and
+  25.63 GiB instead of 459 and 12.82 GiB, and `openai/gpt-oss-120b`
+  121.54 GiB instead of 60.77 GiB. `inspect` and `diff` name the files left
+  out on stderr, so stdout stays pure `JSON` under `--json`. A repo with no
+  index is read whole, as before, and so is one where none of the indexed
+  shards is present. The index is fetched only when the file names leave
+  the question open: a complete `model-NNNNN-of-MMMMM` set at the root is
+  all an index can name. The README, FAQ and the v0.12.0 `diff --collapse`
+  validation note carried the doubled figures, and are corrected.
+
 ## [0.14.2] — The post-quantum order checked on the wire, and a minimum Rust version that holds
 
 ### Added

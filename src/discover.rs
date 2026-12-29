@@ -706,7 +706,10 @@ pub struct QuantCandidate {
     pub repo_id: String,
     /// Backlink verification outcome (see [`QuantVerification`]).
     pub verification: QuantVerification,
-    /// The candidate repo's file listing (sizes and SHA256 where known).
+    /// The candidate repo's file listing (sizes and SHA256 where known),
+    /// without the `.safetensors` files its `model.safetensors.index.json`
+    /// does not name (since v0.14.3), so that a safetensors candidate is
+    /// sized once.
     pub files: Vec<crate::repo::RepoFile>,
 }
 
@@ -776,6 +779,42 @@ fn pick_backlink_representative(
     gguf_files.iter().min_by_key(|f| f.size.unwrap_or(u64::MAX))
 }
 
+/// Removes from a safetensors candidate's listing the `.safetensors` files
+/// its `model.safetensors.index.json` does not name, so that `hf-fm quants`
+/// sizes the model once: `openai/gpt-oss-20b`'s `original/model.safetensors`
+/// is a second copy of the checkpoint, and adding it doubled the size
+/// `--fits` judged.
+///
+/// The index is fetched only when the file names cannot settle the question
+/// (see `inspect::index_shards_for_candidate`). If that fetch fails, the
+/// listing is kept whole: a transient failure must not hide a candidate, and
+/// the size then errs high, as it did before v0.14.3.
+async fn drop_unindexed_safetensors(
+    repo_id: &str,
+    files: Vec<crate::repo::RepoFile>,
+    token: Option<&str>,
+) -> Vec<crate::repo::RepoFile> {
+    let Ok(Some(index_shards)) =
+        crate::inspect::index_shards_for_candidate(repo_id, &files, token).await
+    else {
+        return files;
+    };
+    // The same split `inspect` makes, so the two cannot disagree.
+    let safetensors: Vec<(String, Option<u64>)> = files
+        .iter()
+        .filter(|f| f.filename.ends_with(".safetensors"))
+        // BORROW: explicit .clone() — the split takes owned names
+        .map(|f| (f.filename.clone(), f.size))
+        .collect();
+    let (_, left_out) = crate::inspect::split_by_index(safetensors, Some(&index_shards));
+    let left_out: std::collections::HashSet<String> =
+        left_out.into_iter().map(|f| f.filename).collect();
+    files
+        .into_iter()
+        .filter(|f| !left_out.contains(&f.filename))
+        .collect()
+}
+
 /// Lists `candidate_repo_id`'s files and, if it holds at least one `.gguf`
 /// file, cross-checks a representative one's metadata backlink (see
 /// [`pick_backlink_representative`]) against `base_repo_id`.
@@ -805,6 +844,7 @@ async fn build_quant_candidate(
         .collect();
 
     let Some(representative) = pick_backlink_representative(&gguf_files) else {
+        let files = drop_unindexed_safetensors(&candidate_repo_id, files, token).await;
         return Some(QuantCandidate {
             repo_id: candidate_repo_id,
             verification: QuantVerification::Unverified,

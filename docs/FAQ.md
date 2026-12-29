@@ -268,15 +268,16 @@ Call `hf_fetch_model::inspect_safetensors`, `inspect_gguf`, `inspect_npz` or `in
 
 ```
 $ hf-fm diff openai/gpt-oss-20b openai/gpt-oss-120b --dtypes
-
+Left out 1 file (12.82 GiB) not named by model.safetensors.index.json in openai/gpt-oss-20b: original/model.safetensors
+Left out 7 files (60.77 GiB) not named by model.safetensors.index.json in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
   A: openai/gpt-oss-20b
   B: openai/gpt-oss-120b
 
-  Dtype  A Tensors     A Size  B Tensors      B Size      Δ Size
-  U8           192  18.91 GiB        288  113.46 GiB  +94.55 GiB
-  BF16         630   6.72 GiB        942    8.07 GiB   +1.35 GiB
-  ──────────────────────────────────────────────────────────────
-  A: 822 tensors, 25.63 GiB | B: 1230 tensors, 121.54 GiB | Δ: +408 tensors, +95.90 GiB
+  Dtype  A Tensors    A Size  B Tensors     B Size       Δ Size
+  U8            96  9.46 GiB        144  56.73 GiB   +47.28 GiB
+  BF16         363  3.36 GiB        543   4.04 GiB  +692.20 MiB
+  ─────────────────────────────────────────────────────────────
+  A: 459 tensors, 12.82 GiB | B: 687 tensors, 60.77 GiB | Δ: +228 tensors, +47.95 GiB
 ```
 
 This is a side-by-side per-dtype histogram with a signed Δ Size column. Same dtype mix on both sides plus proportional scaling = scaled siblings (same architecture, different size). A dtype present in only one side, or a wildly disproportionate Δ Size ratio across dtypes, would point at an architectural variant rather than a clean scale-up. Composes with `--filter` (histograms aggregate over filtered tensors only) and `--json`. The complementary text mode `diff` (without `--dtypes`) remains useful for short tensor-level inspections — see `hf-fm diff --help`.

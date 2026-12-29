@@ -292,6 +292,45 @@ pub struct ShardedIndex {
     pub metadata: Option<HashMap<String, serde_json::Value>>,
 }
 
+/// The file name of the shard index a sharded `.safetensors` model ships at
+/// its repository root.
+const SHARD_INDEX_FILENAME: &str = "model.safetensors.index.json";
+
+/// A `.safetensors` file that a repo-level inspection left out, because the
+/// repository's `model.safetensors.index.json` does not name it.
+///
+/// Usually a second copy of the same checkpoint, such as
+/// `openai/gpt-oss-20b`'s `original/model.safetensors` or a Mistral repo's
+/// `consolidated.safetensors`: adding its tensors to the indexed shards
+/// would count the weights twice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct LeftOutFile {
+    /// The file's path within the repository, e.g. `original/model.safetensors`.
+    pub filename: String,
+    /// The file's size in bytes, when known: from the Hub's listing, or the
+    /// cached file's length.
+    pub size: Option<u64>,
+}
+
+/// What a repo-level `.safetensors` inspection read, and what it left out.
+///
+/// When the repository has a `model.safetensors.index.json`, only the shards
+/// it names are read and [`RepoSafetensors::left_out`] lists every other
+/// `.safetensors` file. Without an index, every `.safetensors` file is read
+/// and `left_out` is empty; so it is when none of the indexed shards is
+/// present (a cache holding only some other file), so that the files that
+/// are there are still read.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RepoSafetensors<T> {
+    /// One entry per file read, in filename order.
+    pub shards: Vec<T>,
+    /// The `.safetensors` files the shard index does not name, in filename
+    /// order; their headers are not read.
+    pub left_out: Vec<LeftOutFile>,
+}
+
 /// `PEFT` adapter configuration parsed from `adapter_config.json`.
 ///
 /// Contains the key fields that identify an adapter: the `PEFT` type,
@@ -1616,12 +1655,21 @@ fn stringify_gguf_scalar(value: &anamnesis::parse::gguf::GgufMetadataValue) -> O
 // Public API: multi-file inspection
 // -----------------------------------------------------------------------
 
-/// Inspects all `.safetensors` files in a repository (cache-first per file).
+/// Inspects a repository's `.safetensors` weights (cache-first per file).
 ///
 /// Fetches the file listing via `list_repo_files_with_metadata()`, then
-/// inspects each `.safetensors` file's header the way [`inspect_safetensors`]
-/// reads one: for each file, it checks the local cache first and only makes HTTP Range
+/// inspects each shard's header the way [`inspect_safetensors`] reads one:
+/// for each file, it checks the local cache first and only makes HTTP Range
 /// requests on cache miss. Returns full per-shard headers in filename order.
+///
+/// When the repository has a `model.safetensors.index.json`, only the shards
+/// it names are read (since v0.14.3), so that a second copy of the
+/// checkpoint, such as `original/model.safetensors`, is not added to the
+/// totals; without an index, every `.safetensors` file is read. The index
+/// itself is fetched only when the file names cannot settle the question,
+/// that is, unless the `.safetensors` files are exactly one complete
+/// `model-NNNNN-of-MMMMM` set. [`inspect_repo_safetensors_detailed`] also
+/// returns the files left out.
 ///
 /// For a lightweight summary of sharded models (tensor counts per shard
 /// without fetching individual headers), use [`fetch_shard_index()`] instead.
@@ -1631,19 +1679,22 @@ fn stringify_gguf_scalar(value: &anamnesis::parse::gguf::GgufMetadataValue) -> O
 ///
 /// # Errors
 ///
-/// Returns [`FetchError::Http`] if the metadata or Range requests fail.
+/// Returns [`FetchError::Http`] if the metadata, index or Range requests
+/// fail.
 /// Returns [`FetchError::RepoNotFound`] if the repository does not exist.
-/// Returns [`FetchError::Io`] if a cached shard cannot be read.
+/// Returns [`FetchError::Io`] if a cached shard or index cannot be read.
 /// Returns [`FetchError::UnsafeName`] if the Hub sends a commit hash or
 /// etag that is not a single plain name.
-/// Returns [`FetchError::SafetensorsHeader`] if a shard's header is
-/// malformed.
+/// Returns [`FetchError::SafetensorsHeader`] if a shard's header or the
+/// shard index is malformed.
 pub async fn inspect_repo_safetensors(
     repo_id: &str,
     token: Option<&str>,
     revision: Option<&str>,
 ) -> Result<Vec<(String, SafetensorsHeaderInfo, InspectSource)>, FetchError> {
-    inspect_repo_safetensors_with_access(repo_id, &HubAccess::loose(token, revision)).await
+    inspect_repo_safetensors_with_access(repo_id, &HubAccess::loose(token, revision))
+        .await
+        .map(|r| r.shards)
 }
 
 /// [`inspect_repo_safetensors`], with the token, the revision and the cache
@@ -1659,38 +1710,214 @@ pub async fn inspect_repo_safetensors(
 ///
 /// # Errors
 ///
-/// Returns [`FetchError::Http`] if the metadata or Range requests fail.
+/// Returns [`FetchError::Http`] if the metadata, index or Range requests
+/// fail.
 /// Returns [`FetchError::RepoNotFound`] if the repository does not exist.
-/// Returns [`FetchError::Io`] if a cached shard cannot be read.
+/// Returns [`FetchError::Io`] if a cached shard or index cannot be read.
 /// Returns [`FetchError::UnsafeName`] if the Hub sends a commit hash or
 /// etag that is not a single plain name.
-/// Returns [`FetchError::SafetensorsHeader`] if a shard's header is
-/// malformed.
+/// Returns [`FetchError::SafetensorsHeader`] if a shard's header or the
+/// shard index is malformed.
 pub async fn inspect_repo_safetensors_with_config(
     repo_id: &str,
     config: &FetchConfig,
 ) -> Result<Vec<(String, SafetensorsHeaderInfo, InspectSource)>, FetchError> {
+    inspect_repo_safetensors_with_access(repo_id, &HubAccess::from_config(config))
+        .await
+        .map(|r| r.shards)
+}
+
+/// [`inspect_repo_safetensors`], also returning the `.safetensors` files the
+/// shard index does not name ([`RepoSafetensors::left_out`]).
+///
+/// # Errors
+///
+/// Returns [`FetchError::Http`] if the metadata, index or Range requests
+/// fail.
+/// Returns [`FetchError::RepoNotFound`] if the repository does not exist.
+/// Returns [`FetchError::Io`] if a cached shard or index cannot be read.
+/// Returns [`FetchError::UnsafeName`] if the Hub sends a commit hash or
+/// etag that is not a single plain name.
+/// Returns [`FetchError::SafetensorsHeader`] if a shard's header or the
+/// shard index is malformed.
+pub async fn inspect_repo_safetensors_detailed(
+    repo_id: &str,
+    token: Option<&str>,
+    revision: Option<&str>,
+) -> Result<RepoSafetensors<(String, SafetensorsHeaderInfo, InspectSource)>, FetchError> {
+    inspect_repo_safetensors_with_access(repo_id, &HubAccess::loose(token, revision)).await
+}
+
+/// [`inspect_repo_safetensors_detailed`], with the token, the revision and
+/// the cache directory taken from `config`, as
+/// [`inspect_repo_safetensors_with_config`] takes them.
+///
+/// # Errors
+///
+/// Returns [`FetchError::Http`] if the metadata, index or Range requests
+/// fail.
+/// Returns [`FetchError::RepoNotFound`] if the repository does not exist.
+/// Returns [`FetchError::Io`] if a cached shard or index cannot be read.
+/// Returns [`FetchError::UnsafeName`] if the Hub sends a commit hash or
+/// etag that is not a single plain name.
+/// Returns [`FetchError::SafetensorsHeader`] if a shard's header or the
+/// shard index is malformed.
+pub async fn inspect_repo_safetensors_detailed_with_config(
+    repo_id: &str,
+    config: &FetchConfig,
+) -> Result<RepoSafetensors<(String, SafetensorsHeaderInfo, InspectSource)>, FetchError> {
     inspect_repo_safetensors_with_access(repo_id, &HubAccess::from_config(config)).await
 }
 
-/// Shared body of [`inspect_repo_safetensors`] and
-/// [`inspect_repo_safetensors_with_config`].
+/// Shared body of [`inspect_repo_safetensors`],
+/// [`inspect_repo_safetensors_detailed`] and their `_with_config` twins.
 async fn inspect_repo_safetensors_with_access(
     repo_id: &str,
     access: &HubAccess<'_>,
-) -> Result<Vec<(String, SafetensorsHeaderInfo, InspectSource)>, FetchError> {
+) -> Result<RepoSafetensors<(String, SafetensorsHeaderInfo, InspectSource)>, FetchError> {
     let client = crate::chunked::build_client(access.token)?;
     let files =
         crate::repo::list_repo_files_with_metadata(repo_id, access.token, access.revision, &client)
             .await?;
 
-    let safetensors_files: Vec<String> = files
+    let index_shards = index_shards_for_listing(repo_id, &files, access).await?;
+    let safetensors_files: Vec<(String, Option<u64>)> = files
         .into_iter()
         .filter(|f| f.filename.ends_with(".safetensors"))
-        .map(|f| f.filename)
+        .map(|f| (f.filename, f.size))
         .collect();
+    let (kept, left_out) = split_by_index(safetensors_files, index_shards.as_deref());
 
-    inspect_shards(repo_id, safetensors_files, access).await
+    let shards = inspect_shards(repo_id, kept, access).await?;
+    Ok(RepoSafetensors { shards, left_out })
+}
+
+/// The shards `model.safetensors.index.json` names, when `files` (a Hub
+/// listing of `repo_id`) holds that index and its `.safetensors` file names
+/// do not settle the question alone; `None` otherwise.
+///
+/// The index is not fetched when the listing has none, when it has no
+/// `.safetensors` file, or when its `.safetensors` files are exactly one
+/// complete `model-NNNNN-of-MMMMM` set
+/// (see [`is_complete_shard_set`]), which is the only set such an index can
+/// name. Fetching it only when needed matters: an index can be large
+/// (27 MiB for `nvidia/Qwen3-Next-80B-A3B-Instruct-NVFP4`).
+///
+/// # Errors
+///
+/// Returns [`FetchError::Http`] if the index request fails.
+/// Returns [`FetchError::RepoNotFound`] if the Hub reports the repo missing.
+/// Returns [`FetchError::Io`] if a cached index cannot be read.
+/// Returns [`FetchError::SafetensorsHeader`] if the index is malformed.
+async fn index_shards_for_listing(
+    repo_id: &str,
+    files: &[crate::repo::RepoFile],
+    access: &HubAccess<'_>,
+) -> Result<Option<Vec<String>>, FetchError> {
+    if !files.iter().any(|f| f.filename == SHARD_INDEX_FILENAME) {
+        return Ok(None);
+    }
+    // BORROW: explicit .as_str() instead of Deref coercion
+    let names: Vec<&str> = files
+        .iter()
+        .map(|f| f.filename.as_str())
+        .filter(|n| n.ends_with(".safetensors"))
+        .collect();
+    if names.is_empty() || is_complete_shard_set(&names) {
+        return Ok(None);
+    }
+    Ok(fetch_shard_index_with_access(repo_id, access)
+        .await?
+        .map(|index| index.shards))
+}
+
+/// The shards `model.safetensors.index.json` names, for a quant candidate
+/// listed by `crate::discover` (`main`, the token as given), or `None` when
+/// the listing needs no index; see [`index_shards_for_listing`].
+///
+/// # Errors
+///
+/// Returns [`FetchError::Http`] if the index request fails.
+/// Returns [`FetchError::RepoNotFound`] if the Hub reports the repo missing.
+/// Returns [`FetchError::Io`] if a cached index cannot be read.
+/// Returns [`FetchError::SafetensorsHeader`] if the index is malformed.
+pub(crate) async fn index_shards_for_candidate(
+    repo_id: &str,
+    files: &[crate::repo::RepoFile],
+    token: Option<&str>,
+) -> Result<Option<Vec<String>>, FetchError> {
+    index_shards_for_listing(repo_id, files, &HubAccess::loose(token, None)).await
+}
+
+/// Whether `names` are exactly one complete set of
+/// `model-NNNNN-of-MMMMM.safetensors` shards at the repository root,
+/// numbered `1` to `MMMMM` with none missing or repeated.
+///
+/// Such a set is the only one a root `model.safetensors.index.json` can
+/// name, so the index need not be read. Anything else, such as a file in a
+/// subfolder, a `consolidated.safetensors`, or `openai/gpt-oss-20b`'s three
+/// shards numbered `00000` to `00002` "of `00002`", is not a complete set.
+fn is_complete_shard_set(names: &[&str]) -> bool {
+    let mut total: Option<u32> = None;
+    let mut seen = std::collections::HashSet::new();
+    // EXPLICIT: the loop carries the set's total and the indices seen so far;
+    // an iterator chain would hide the early exits
+    for name in names {
+        let Some(numbers) = name
+            .strip_prefix("model-")
+            .and_then(|rest| rest.strip_suffix(".safetensors"))
+        else {
+            return false;
+        };
+        let Some((index, of)) = numbers.split_once("-of-") else {
+            return false;
+        };
+        let (Ok(index), Ok(of)) = (index.parse::<u32>(), of.parse::<u32>()) else {
+            return false;
+        };
+        if *total.get_or_insert(of) != of || index == 0 || index > of || !seen.insert(index) {
+            return false;
+        }
+    }
+    total.is_some_and(|t| usize::try_from(t).is_ok_and(|t| t == seen.len()))
+}
+
+/// Splits a repository's `.safetensors` files, given as `(filename, size)`,
+/// into the names to read and the files the shard index leaves out, each in
+/// filename order.
+///
+/// With no index (`index_shards` is `None`), every file is read. With one,
+/// only the files it names are read; but when none of them is present,
+/// every file is read rather than none, so that a cache holding only some
+/// other `.safetensors` file still shows it.
+pub(crate) fn split_by_index(
+    files: Vec<(String, Option<u64>)>,
+    index_shards: Option<&[String]>,
+) -> (Vec<String>, Vec<LeftOutFile>) {
+    let Some(index_shards) = index_shards else {
+        let mut kept: Vec<String> = files.into_iter().map(|(name, _)| name).collect();
+        kept.sort();
+        return (kept, Vec::new());
+    };
+    // BORROW: explicit .as_str() instead of Deref coercion
+    let named: std::collections::HashSet<&str> = index_shards.iter().map(String::as_str).collect();
+    // BORROW: explicit .as_str() instead of Deref coercion
+    if !files.iter().any(|(name, _)| named.contains(name.as_str())) {
+        return split_by_index(files, None);
+    }
+    let mut kept = Vec::new();
+    let mut left_out = Vec::new();
+    for (filename, size) in files {
+        // BORROW: explicit .as_str() instead of Deref coercion
+        if named.contains(filename.as_str()) {
+            kept.push(filename);
+        } else {
+            left_out.push(LeftOutFile { filename, size });
+        }
+    }
+    kept.sort();
+    left_out.sort_by(|a, b| a.filename.cmp(&b.filename));
+    (kept, left_out)
 }
 
 /// Reads every listed shard's header, four at a time, each one cache-first
@@ -1992,10 +2219,14 @@ fn collect_matching_names_sizes(
     Ok(())
 }
 
-/// Inspects all `.safetensors` files in a cached repository (no network).
+/// Inspects a cached repository's `.safetensors` weights (no network).
 ///
-/// Walks the snapshot directory and inspects each `.safetensors` file's
-/// header from local disk. Returns results in filename order.
+/// Walks the snapshot directory and inspects each shard's header from local
+/// disk. Returns results in filename order. As with
+/// [`inspect_repo_safetensors`], a cached `model.safetensors.index.json`
+/// limits the files read to the shards it names (since v0.14.3);
+/// [`inspect_repo_safetensors_cached_detailed`] also returns the files left
+/// out.
 ///
 /// # Blocking I/O
 ///
@@ -2005,37 +2236,109 @@ fn collect_matching_names_sizes(
 ///
 /// # Errors
 ///
-/// Returns [`FetchError::Io`] if the cache directory cannot be read.
-/// Returns [`FetchError::SafetensorsHeader`] if any header is malformed.
+/// Returns [`FetchError::Io`] if the cache directory, a shard or the index
+/// cannot be read.
+/// Returns [`FetchError::SafetensorsHeader`] if any header or the shard
+/// index is malformed.
 pub fn inspect_repo_safetensors_cached(
     repo_id: &str,
     revision: Option<&str>,
 ) -> Result<Vec<(String, SafetensorsHeaderInfo)>, FetchError> {
+    inspect_repo_safetensors_cached_detailed(repo_id, revision).map(|r| r.shards)
+}
+
+/// [`inspect_repo_safetensors_cached`], also returning the `.safetensors`
+/// files the cached shard index does not name ([`RepoSafetensors::left_out`]).
+///
+/// # Blocking I/O
+///
+/// As [`inspect_repo_safetensors_cached`]: wrap in
+/// [`tokio::task::spawn_blocking`] in async contexts.
+///
+/// # Errors
+///
+/// Returns [`FetchError::Io`] if the cache directory, a shard or the index
+/// cannot be read.
+/// Returns [`FetchError::SafetensorsHeader`] if any header or the shard
+/// index is malformed.
+pub fn inspect_repo_safetensors_cached_detailed(
+    repo_id: &str,
+    revision: Option<&str>,
+) -> Result<RepoSafetensors<(String, SafetensorsHeaderInfo)>, FetchError> {
+    inspect_repo_safetensors_cached_in(&cache::hf_cache_dir()?, repo_id, revision)
+}
+
+/// Body of [`inspect_repo_safetensors_cached_detailed`], reading the cache
+/// at `cache_dir`, so that tests can point it at a temporary one.
+fn inspect_repo_safetensors_cached_in(
+    cache_dir: &Path,
+    repo_id: &str,
+    revision: Option<&str>,
+) -> Result<RepoSafetensors<(String, SafetensorsHeaderInfo)>, FetchError> {
+    let empty = RepoSafetensors {
+        shards: Vec::new(),
+        left_out: Vec::new(),
+    };
     let rev = revision.unwrap_or("main");
-    let cache_dir = cache::hf_cache_dir()?;
-    let repo_dir = cache_layout::repo_dir(&cache_dir, repo_id);
+    let repo_dir = cache_layout::repo_dir(cache_dir, repo_id);
 
     let Some(commit_hash) = cache::read_ref(&repo_dir, rev) else {
-        return Ok(Vec::new());
+        return Ok(empty);
     };
 
     let snapshot_dir = cache_layout::snapshot_dir(&repo_dir, &commit_hash);
     if !snapshot_dir.exists() {
-        return Ok(Vec::new());
+        return Ok(empty);
     }
 
-    let mut results = Vec::new();
-    collect_safetensors_recursive(&snapshot_dir, "", &mut results)?;
-    results.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut found = Vec::new();
+    collect_safetensors_recursive(&snapshot_dir, "", &mut found)?;
 
-    Ok(results)
+    // The index is read only when the file names cannot settle the question,
+    // exactly as `index_shards_for_listing` decides for a Hub listing.
+    let index_path = snapshot_dir.join(SHARD_INDEX_FILENAME);
+    // BORROW: explicit .as_str() instead of Deref coercion
+    let names: Vec<&str> = found.iter().map(|(name, _, _)| name.as_str()).collect();
+    let index_shards =
+        if index_path.is_file() && !names.is_empty() && !is_complete_shard_set(&names) {
+            let content = std::fs::read_to_string(&index_path).map_err(|e| FetchError::Io {
+                path: index_path.clone(),
+                source: e,
+            })?;
+            Some(parse_shard_index_json(&content, repo_id)?.shards)
+        } else {
+            None
+        };
+
+    let mut paths: HashMap<String, PathBuf> = HashMap::new();
+    let mut listing = Vec::with_capacity(found.len());
+    for (name, path, size) in found {
+        // BORROW: explicit .clone() — the name keys the path map and the listing
+        paths.insert(name.clone(), path);
+        listing.push((name, size));
+    }
+    let (kept, left_out) = split_by_index(listing, index_shards.as_deref());
+
+    let mut shards = Vec::with_capacity(kept.len());
+    for name in kept {
+        if let Some(path) = paths.get(&name) {
+            let info = inspect_safetensors_local(path)?;
+            shards.push((name, info));
+        }
+    }
+
+    Ok(RepoSafetensors { shards, left_out })
 }
 
-/// Recursively finds and inspects `.safetensors` files in a snapshot directory.
+/// Recursively lists the `.safetensors` files in a snapshot directory, as
+/// `(path within the repo, path on disk, size in bytes)`.
+///
+/// The size follows a snapshot symlink to its blob; it is `None` only when
+/// that cannot be read.
 fn collect_safetensors_recursive(
     dir: &Path,
     prefix: &str,
-    results: &mut Vec<(String, SafetensorsHeaderInfo)>,
+    results: &mut Vec<(String, PathBuf, Option<u64>)>,
 ) -> Result<(), FetchError> {
     let entries = std::fs::read_dir(dir).map_err(|e| FetchError::Io {
         path: dir.to_path_buf(),
@@ -2061,8 +2364,10 @@ fn collect_safetensors_recursive(
             } else {
                 format!("{prefix}/{name}")
             };
-            let info = inspect_safetensors_local(&path)?;
-            results.push((filename, info));
+            // `fs::metadata` follows a snapshot symlink to its blob, where
+            // `DirEntry::metadata` would give the link's own length.
+            let size = std::fs::metadata(&path).ok().map(|m| m.len());
+            results.push((filename, path, size));
         }
     }
 
@@ -3271,6 +3576,288 @@ mod tests {
                 .all(|r| matches!(r.2, super::InspectSource::Cached)),
             "every shard read from the configured cache"
         );
+    }
+
+    // -------------------------------------------------------------------
+    // Following model.safetensors.index.json (v0.14.3)
+    // -------------------------------------------------------------------
+
+    /// A `.safetensors` file holding one `F32` tensor named `name`.
+    fn safetensors_named(name: &str) -> Vec<u8> {
+        let header = format!(r#"{{"{name}":{{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}}}"#);
+        let mut file = u64::try_from(header.len()).unwrap().to_le_bytes().to_vec();
+        file.extend_from_slice(header.as_bytes());
+        file.extend_from_slice(&[0u8; 8]);
+        file
+    }
+
+    /// A `model.safetensors.index.json` mapping one tensor to each shard.
+    fn shard_index_naming(shards: &[&str]) -> String {
+        let entries: Vec<String> = shards
+            .iter()
+            .enumerate()
+            .map(|(i, shard)| format!(r#""t{i}":"{shard}""#))
+            .collect();
+        format!(
+            r#"{{"metadata":{{}},"weight_map":{{{}}}}}"#,
+            entries.join(",")
+        )
+    }
+
+    /// `openai/gpt-oss-20b`'s layout: three root shards numbered from
+    /// `00000`, named by the index, and a second copy of the weights in
+    /// `original/`, which the index does not name.
+    const GPT_OSS_SHARDS: [&str; 3] = [
+        "model-00000-of-00002.safetensors",
+        "model-00001-of-00002.safetensors",
+        "model-00002-of-00002.safetensors",
+    ];
+
+    #[test]
+    fn complete_shard_sets_are_recognised() {
+        assert!(super::is_complete_shard_set(&[
+            "model-00002-of-00002.safetensors",
+            "model-00001-of-00002.safetensors",
+        ]));
+        assert!(super::is_complete_shard_set(&[
+            "model-00001-of-00001.safetensors"
+        ]));
+    }
+
+    #[test]
+    fn anything_else_is_not_a_complete_shard_set() {
+        // gpt-oss numbers its shards from 00000, so 00000 is out of range.
+        assert!(!super::is_complete_shard_set(&GPT_OSS_SHARDS));
+        // One shard missing.
+        assert!(!super::is_complete_shard_set(&[
+            "model-00001-of-00003.safetensors",
+            "model-00003-of-00003.safetensors",
+        ]));
+        // A shard repeated, or two totals.
+        assert!(!super::is_complete_shard_set(&[
+            "model-00001-of-00002.safetensors",
+            "model-00001-of-00002.safetensors",
+        ]));
+        assert!(!super::is_complete_shard_set(&[
+            "model-00001-of-00002.safetensors",
+            "model-00002-of-00003.safetensors",
+        ]));
+        // A file in a subfolder, or with another name.
+        assert!(!super::is_complete_shard_set(&[
+            "model-00001-of-00001.safetensors",
+            "original/model.safetensors",
+        ]));
+        assert!(!super::is_complete_shard_set(&["consolidated.safetensors"]));
+        assert!(!super::is_complete_shard_set(&[]));
+    }
+
+    #[test]
+    fn split_by_index_keeps_only_the_named_shards() {
+        let files = vec![
+            ("original/model.safetensors".to_owned(), Some(30)),
+            ("model-00001-of-00002.safetensors".to_owned(), Some(10)),
+            ("model-00000-of-00002.safetensors".to_owned(), Some(20)),
+        ];
+        let index = vec![
+            "model-00000-of-00002.safetensors".to_owned(),
+            "model-00001-of-00002.safetensors".to_owned(),
+            "model-00002-of-00002.safetensors".to_owned(),
+        ];
+        let (kept, left_out) = super::split_by_index(files, Some(&index));
+        assert_eq!(
+            kept,
+            [
+                "model-00000-of-00002.safetensors",
+                "model-00001-of-00002.safetensors"
+            ],
+            "the named shards present, in filename order"
+        );
+        assert_eq!(
+            left_out,
+            [super::LeftOutFile {
+                filename: "original/model.safetensors".to_owned(),
+                size: Some(30),
+            }]
+        );
+    }
+
+    #[test]
+    fn split_by_index_reads_everything_without_an_index_or_a_named_shard() {
+        let files = || {
+            vec![
+                ("b.safetensors".to_owned(), None),
+                ("a.safetensors".to_owned(), None),
+            ]
+        };
+        let (kept, left_out) = super::split_by_index(files(), None);
+        assert_eq!(kept, ["a.safetensors", "b.safetensors"]);
+        assert_eq!(left_out, Vec::<super::LeftOutFile>::new());
+
+        // An index none of whose shards is here does not empty the result.
+        let index = vec!["model-00001-of-00001.safetensors".to_owned()];
+        let (kept, left_out) = super::split_by_index(files(), Some(&index));
+        assert_eq!(kept, ["a.safetensors", "b.safetensors"]);
+        assert_eq!(left_out, Vec::<super::LeftOutFile>::new());
+    }
+
+    #[test]
+    fn cached_repo_read_follows_the_shard_index() {
+        // Before v0.14.3 all four files were read, so the repo's tensors were
+        // counted twice: `t0`..`t2` and the `original/` copy's `block.0`.
+        let root = tempfile::tempdir().unwrap();
+        for (i, shard) in GPT_OSS_SHARDS.iter().enumerate() {
+            let file = safetensors_named(&format!("t{i}"));
+            cache_file_at(root.path(), "org/model", "main", shard, &file);
+        }
+        let original = safetensors_named("block.0");
+        cache_file_at(
+            root.path(),
+            "org/model",
+            "main",
+            "original/model.safetensors",
+            &original,
+        );
+        cache_file_at(
+            root.path(),
+            "org/model",
+            "main",
+            "model.safetensors.index.json",
+            shard_index_naming(&GPT_OSS_SHARDS).as_bytes(),
+        );
+
+        let result =
+            super::inspect_repo_safetensors_cached_in(root.path(), "org/model", None).unwrap();
+        // BORROW: explicit .as_str() to compare names as &str
+        let names: Vec<&str> = result.shards.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, GPT_OSS_SHARDS);
+        let tensors: Vec<&str> = result
+            .shards
+            .iter()
+            .flat_map(|(_, info)| info.tensors.iter().map(|t| t.name.as_str()))
+            .collect();
+        assert_eq!(tensors, ["t0", "t1", "t2"]);
+        assert_eq!(
+            result.left_out,
+            [super::LeftOutFile {
+                filename: "original/model.safetensors".to_owned(),
+                size: Some(u64::try_from(original.len()).unwrap()),
+            }]
+        );
+    }
+
+    #[test]
+    fn cached_repo_read_skips_the_index_of_a_complete_shard_set() {
+        // A complete `model-NNNNN-of-MMMMM` set is all an index can name, so
+        // the index is not opened: a malformed one would fail the read.
+        let root = tempfile::tempdir().unwrap();
+        for shard in [
+            "model-00001-of-00002.safetensors",
+            "model-00002-of-00002.safetensors",
+        ] {
+            cache_file_at(
+                root.path(),
+                "org/model",
+                "main",
+                shard,
+                &minimal_safetensors(),
+            );
+        }
+        cache_file_at(
+            root.path(),
+            "org/model",
+            "main",
+            "model.safetensors.index.json",
+            b"not json",
+        );
+
+        let result =
+            super::inspect_repo_safetensors_cached_in(root.path(), "org/model", None).unwrap();
+        assert_eq!(result.shards.len(), 2);
+        assert_eq!(result.left_out, Vec::<super::LeftOutFile>::new());
+    }
+
+    #[test]
+    fn cached_repo_read_fails_on_a_malformed_index_it_needs() {
+        // The names leave the question open, so the index is read, and a
+        // malformed one is an error rather than a silent read of every file.
+        let root = tempfile::tempdir().unwrap();
+        for shard in GPT_OSS_SHARDS {
+            cache_file_at(
+                root.path(),
+                "org/model",
+                "main",
+                shard,
+                &minimal_safetensors(),
+            );
+        }
+        cache_file_at(
+            root.path(),
+            "org/model",
+            "main",
+            "model.safetensors.index.json",
+            b"not json",
+        );
+
+        let err =
+            super::inspect_repo_safetensors_cached_in(root.path(), "org/model", None).unwrap_err();
+        assert!(
+            matches!(err, FetchError::SafetensorsHeader { ref filename, .. }
+                if filename == "model.safetensors.index.json"),
+            "got: {err}"
+        );
+    }
+
+    #[test]
+    fn cached_repo_read_keeps_files_when_no_indexed_shard_is_cached() {
+        // Only the `original/` copy was downloaded: it is shown, not hidden.
+        let root = tempfile::tempdir().unwrap();
+        cache_file_at(
+            root.path(),
+            "org/model",
+            "main",
+            "original/model.safetensors",
+            &minimal_safetensors(),
+        );
+        cache_file_at(
+            root.path(),
+            "org/model",
+            "main",
+            "model.safetensors.index.json",
+            shard_index_naming(&GPT_OSS_SHARDS).as_bytes(),
+        );
+
+        let result =
+            super::inspect_repo_safetensors_cached_in(root.path(), "org/model", None).unwrap();
+        // BORROW: explicit .as_str() to compare names as &str
+        let names: Vec<&str> = result.shards.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["original/model.safetensors"]);
+        assert_eq!(result.left_out, Vec::<super::LeftOutFile>::new());
+    }
+
+    #[tokio::test]
+    async fn a_listing_that_settles_the_question_fetches_no_index() {
+        // No index file listed, or a complete set: `None` with no request.
+        // The repo does not exist, so a request would fail the call.
+        let root = tempfile::tempdir().unwrap();
+        let config = config_at(root.path(), "main");
+        let access = super::HubAccess::from_config(&config);
+        let file = |name: &str| crate::repo::RepoFile {
+            filename: name.to_owned(),
+            size: None,
+            sha256: None,
+        };
+        let complete = [
+            file("model-00001-of-00002.safetensors"),
+            file("model-00002-of-00002.safetensors"),
+            file("model.safetensors.index.json"),
+        ];
+        let no_index = [file("a.safetensors"), file("original/b.safetensors")];
+        for listing in [&complete[..], &no_index[..]] {
+            let shards = super::index_shards_for_listing("org/no-such-repo", listing, &access)
+                .await
+                .unwrap();
+            assert!(shards.is_none());
+        }
     }
 
     #[tokio::test]

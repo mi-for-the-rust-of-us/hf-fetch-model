@@ -1187,6 +1187,22 @@ So the servers already asked for the hybrid, and got it; what changes is that hf
 
 ---
 
+### v0.14.3 — Repo-level reads follow `model.safetensors.index.json`
+
+**Theme.** A correctness fix, found by rereading our own figures in [candle #3530](https://github.com/huggingface/candle/issues/3530) after a maintainer's measurement there disagreed with them.
+
+| Item | Scope |
+|---|---|
+| The index decides | `inspect <repo>`, `diff` and `quants`'s safetensors sizes read only the shards `model.safetensors.index.json` names. `openai/gpt-oss-20b` keeps a second copy of its weights in `original/`, so reading every file doubled it: 25.63 GiB instead of 12.82 GiB. With no index, or none of its shards present, every file is still read. |
+| The index, only when needed | A complete root `model-NNNNN-of-MMMMM` set needs no index (it is all one can name), so the index, which can be large (27 MiB for `nvidia/Qwen3-Next-80B-A3B-Instruct-NVFP4`), is fetched only when the names leave the question open. gpt-oss numbers its shards from `00000`, so its 35.5 KiB index is read. |
+| Said on stderr | `inspect` and `diff` name the files left out on stderr, three at most with their total size, so stdout stays pure `JSON` under `--json`. `quants` leaves them out of `QuantCandidate::files` without a note. |
+| `_detailed` functions | `inspect_repo_safetensors_detailed`, its `_with_config` twin and `inspect::inspect_repo_safetensors_cached_detailed` return `RepoSafetensors { shards, left_out }`; the existing functions keep their signatures. |
+| Figures corrected | The README and FAQ `diff` captures, the `diff --collapse` CLI test's pinned counts (408 → 228 only-B tensors, 31 → 19 patterns), and the v0.12.0 validation note, which had read the `original/` copy's `block.{N}` names as a second convention in the same model. |
+
+**Status: implemented**; not yet released.
+
+---
+
 ### v0.15.0 — Multi-GPU + multi-context `--check-gpu` matrix
 
 Renumbered from v0.14.0 on 2026-12-05, when v0.14.0 took `cache move --relink`. Moved to the [multi-GPU roadmap](multi-gpu-roadmap.md) on 2026-10-31: its theme is GPU reach, not cache management, and it waits on hardware (a second GPU) rather than on anything in the v0.12.x line. `--check-gpu all`, `--check-gpu --context-sweep`, `--check-gpu --processes` and the gated-repo estimated verdict are all there, with the reference analysis for the RTX 5050 in the PCIEX2 slot.

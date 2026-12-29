@@ -253,6 +253,18 @@ let (info, source, stats) = hf_fetch_model::inspect_safetensors_with_config(
 
 The cache-only functions (`inspect_*_cached`, `fetch_*_cached`, `list_cached_*`) take no config and always read the default cache.
 
+A repo-level read follows the shard index (since v0.14.3). When a repo has a `model.safetensors.index.json`, `inspect_repo_safetensors` and `inspect::inspect_repo_safetensors_cached` read only the shards it names, so a second copy of the weights kept beside them (`openai/gpt-oss-20b`'s `original/model.safetensors`) is not counted twice. The `_detailed` variants return the same shards in a `RepoSafetensors`, with the files left out in its `left_out` field:
+
+```rust
+let repo = hf_fetch_model::inspect_repo_safetensors_detailed("openai/gpt-oss-20b", None, None).await?;
+println!("{} shards read", repo.shards.len());
+for file in &repo.left_out {
+    println!("left out: {} ({:?} bytes)", file.filename, file.size);
+}
+```
+
+A repo with no index is read whole, and so is one where none of the indexed shards is present (a cache holding only some other `.safetensors` file still shows it).
+
 ## Shared HTTP client
 
 `repo::list_repo_files_with_metadata()` takes a `&reqwest::Client` parameter to reuse TCP/TLS connections. Use `build_client()` to create one with the standard connect timeout and auth headers:
