@@ -1187,7 +1187,7 @@ So the servers already asked for the hybrid, and got it; what changes is that hf
 
 ---
 
-### v0.14.3 — Repo-level reads follow `model.safetensors.index.json`
+### v0.14.3 — Repo-level reads follow `model.safetensors.index.json` ✓
 
 **Theme.** A correctness fix, found by rereading our own figures in [candle #3530](https://github.com/huggingface/candle/issues/3530) after a maintainer's measurement there disagreed with them.
 
@@ -1199,7 +1199,7 @@ So the servers already asked for the hybrid, and got it; what changes is that hf
 | `_detailed` functions | `inspect_repo_safetensors_detailed`, its `_with_config` twin and `inspect::inspect_repo_safetensors_cached_detailed` return `RepoSafetensors { shards, left_out }`; the existing functions keep their signatures. |
 | Figures corrected | The README and FAQ `diff` captures, the `diff --collapse` CLI test's pinned counts (408 → 228 only-B tensors, 31 → 19 patterns), and the v0.12.0 validation note, which had read the `original/` copy's `block.{N}` names as a second convention in the same model. |
 
-**Status: ready for release; tag pending.**
+**Status: shipped** as v0.14.3 on 2026-12-29 (tag `v0.14.3`, published through Trusted Publishing).
 
 ---
 
@@ -1222,6 +1222,8 @@ So the servers already asked for the hybrid, and got it; what changes is that hf
 - **(d) `--preset safetensors`.** The same selection decides what is downloaded, and the dry run names what it leaves out; `--include "*.safetensors"` still downloads every file. This departs from Python's glob semantics on purpose, and is the one item that changes what lands on disk.
 
 **Open questions for the plan.** Whether (d) is the preset's default or an opt-in; what `--variant` does when the variant is missing in some folders; whether `quants` and `search --show size` take the same selection; and how `--json` reports what was left out, since stderr notes are not machine-readable.
+
+**Process.** Run with the `plan-in-a-pr` skill, as v0.14.3 was not: plan mode, with each open question above put to the maintainer; the design doc as the first commit of a draft PR from a `plan/v0.14.4` branch (the v0.14.0 precedent); one commit per planned step; a fresh-eyes consistency pass as its own commit; preflight; the maintainer merges. (b) and (d) change what hf-fm reports and downloads for repos people use today, so their reasons should live in the repository, not only in a conversation.
 
 **Status: proposed**, for release the weekend of 2027-01-02; the plan comes first, for review.
 
