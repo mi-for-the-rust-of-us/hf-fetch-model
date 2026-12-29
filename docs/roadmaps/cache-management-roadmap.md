@@ -1199,7 +1199,7 @@ So the servers already asked for the hybrid, and got it; what changes is that hf
 | `_detailed` functions | `inspect_repo_safetensors_detailed`, its `_with_config` twin and `inspect::inspect_repo_safetensors_cached_detailed` return `RepoSafetensors { shards, left_out }`; the existing functions keep their signatures. |
 | Figures corrected | The README and FAQ `diff` captures, the `diff --collapse` CLI test's pinned counts (408 → 228 only-B tensors, 31 → 19 patterns), and the v0.12.0 validation note, which had read the `original/` copy's `block.{N}` names as a second convention in the same model. |
 
-**Status: implemented**; not yet released.
+**Status: ready for release; tag pending.**
 
 ---
 
