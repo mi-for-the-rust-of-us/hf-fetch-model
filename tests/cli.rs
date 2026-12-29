@@ -5143,7 +5143,8 @@ fn quants_nonexistent_base_json_is_valid_with_empty_artifacts() {
 // -----------------------------------------------------------------------
 
 /// Stages a dataset repo with one file stored once, in `snapshots/` only, as
-/// the maintainer's `datasets--TheQweaker--rented_boxes` is.
+/// Python's `huggingface_hub` stores a download on Windows when it may not
+/// create symlinks.
 fn stage_snapshot_only_repo(
     hf_home: &std::path::Path,
     repo_folder: &str,
