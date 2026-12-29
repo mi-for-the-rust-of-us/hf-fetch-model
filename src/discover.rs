@@ -799,14 +799,24 @@ async fn drop_unindexed_safetensors(
     else {
         return files;
     };
-    // The same split `inspect` makes, so the two cannot disagree.
+    without_unindexed_safetensors(files, &index_shards)
+}
+
+/// `files` without the `.safetensors` files `index_shards` does not name,
+/// split exactly as `inspect` splits a repo, so the two cannot disagree:
+/// other files are kept, and when none of the indexed shards is listed the
+/// listing is kept whole.
+fn without_unindexed_safetensors(
+    files: Vec<crate::repo::RepoFile>,
+    index_shards: &[String],
+) -> Vec<crate::repo::RepoFile> {
     let safetensors: Vec<(String, Option<u64>)> = files
         .iter()
         .filter(|f| f.filename.ends_with(".safetensors"))
         // BORROW: explicit .clone() — the split takes owned names
         .map(|f| (f.filename.clone(), f.size))
         .collect();
-    let (_, left_out) = crate::inspect::split_by_index(safetensors, Some(&index_shards));
+    let (_, left_out) = crate::inspect::split_by_index(safetensors, Some(index_shards));
     let left_out: std::collections::HashSet<String> =
         left_out.into_iter().map(|f| f.filename).collect();
     files
@@ -1265,6 +1275,63 @@ pub async fn fetch_readme(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A listing entry with a known size.
+    fn listed(name: &str, size: u64) -> crate::repo::RepoFile {
+        crate::repo::RepoFile {
+            filename: name.to_owned(),
+            size: Some(size),
+            sha256: None,
+        }
+    }
+
+    /// The names in a listing, in order.
+    fn names(files: &[crate::repo::RepoFile]) -> Vec<&str> {
+        // BORROW: explicit .as_str() to compare names as &str
+        files.iter().map(|f| f.filename.as_str()).collect()
+    }
+
+    #[test]
+    fn a_safetensors_candidate_loses_its_unindexed_copy() {
+        // `openai/gpt-oss-20b`'s layout: before v0.14.3 `quants` summed all
+        // four `.safetensors` files, the `original/` copy included.
+        let files = vec![
+            listed("config.json", 1),
+            listed("model-00000-of-00002.safetensors", 10),
+            listed("model-00001-of-00002.safetensors", 10),
+            listed("model-00002-of-00002.safetensors", 10),
+            listed("model.safetensors.index.json", 1),
+            listed("original/model.safetensors", 30),
+        ];
+        let index = [
+            "model-00000-of-00002.safetensors".to_owned(),
+            "model-00001-of-00002.safetensors".to_owned(),
+            "model-00002-of-00002.safetensors".to_owned(),
+        ];
+        let kept = without_unindexed_safetensors(files, &index);
+        assert_eq!(
+            names(&kept),
+            [
+                "config.json",
+                "model-00000-of-00002.safetensors",
+                "model-00001-of-00002.safetensors",
+                "model-00002-of-00002.safetensors",
+                "model.safetensors.index.json",
+            ],
+            "only the unindexed .safetensors file goes; the order is kept"
+        );
+    }
+
+    #[test]
+    fn a_listing_without_any_indexed_shard_is_kept_whole() {
+        let files = vec![
+            listed("original/model.safetensors", 30),
+            listed("README.md", 1),
+        ];
+        let index = ["model-00001-of-00001.safetensors".to_owned()];
+        let kept = without_unindexed_safetensors(files, &index);
+        assert_eq!(names(&kept), ["original/model.safetensors", "README.md"]);
+    }
 
     #[test]
     fn normalize_8bit_variants() {

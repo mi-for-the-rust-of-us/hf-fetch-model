@@ -1203,6 +1203,30 @@ So the servers already asked for the hybrid, and got it; what changes is that hf
 
 ---
 
+### v0.14.4 — Read what the loader would read: variants, pipelines, subfolder indexes, `--preset safetensors`
+
+**Theme.** v0.14.3 fixed one case of a wider class: a repo-level figure that adds up every `.safetensors` file of a repo, where the library that loads the model reads only some of them. The rest of the class, found while reviewing the v0.14.3 fix on 2026-12-29:
+
+| Case | Real repo | What hf-fm does today |
+|---|---|---|
+| Precision variants | [`stabilityai/stable-diffusion-xl-base-1.0`](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0): each of its five component folders holds `X.safetensors` and its `X.fp16.safetensors` twin | adds both |
+| Single-file checkpoints beside a pipeline | the same repo's root `sd_xl_base_1.0.safetensors` and `sd_xl_base_1.0_0.9vae.safetensors` (6.46 GiB each) and a LoRA; [`black-forest-labs/FLUX.1-schnell`](https://huggingface.co/black-forest-labs/FLUX.1-schnell)'s root `flux1-schnell.safetensors` (22.15 GiB, the `transformer/` shards again) and `ae.safetensors` (the `vae/` again) | adds them to the pipeline's components |
+| Subfolder indexes | FLUX.1-schnell's `transformer/` and `text_encoder_2/` indexes | never reads them; today each names exactly its folder's shards, so nothing is doubled yet |
+| `--preset safetensors` | `openai/gpt-oss-20b`: the dry run plans 25.66 GiB, `original/model.safetensors` (12.82 GiB) included, where `transformers` fetches about 12.84 GiB | its `*.safetensors` glob matches every folder, as Python's `allow_patterns` does |
+
+**Proposal (to be planned and reviewed before any code).** Follow the loader:
+
+- **(a) Variants.** In one folder, `X.<variant>.safetensors` beside `X.safetensors` (and the sharded form, with its `X.safetensors.index.<variant>.json`): read `X.safetensors`, leave the variant out and name it. A `--variant <name>` flag picks the variant instead, as `diffusers` does.
+- **(b) Pipelines.** A root `model_index.json` makes the repo a `diffusers` pipeline: read the component folders it names; root single-file checkpoints, and folders it does not name, are left out and named.
+- **(c) Subfolder indexes.** v0.14.3's root rule, applied in each folder that has its own `*.safetensors.index.json`.
+- **(d) `--preset safetensors`.** The same selection decides what is downloaded, and the dry run names what it leaves out; `--include "*.safetensors"` still downloads every file. This departs from Python's glob semantics on purpose, and is the one item that changes what lands on disk.
+
+**Open questions for the plan.** Whether (d) is the preset's default or an opt-in; what `--variant` does when the variant is missing in some folders; whether `quants` and `search --show size` take the same selection; and how `--json` reports what was left out, since stderr notes are not machine-readable.
+
+**Status: proposed**, for release the weekend of 2027-01-02; the plan comes first, for review.
+
+---
+
 ### v0.15.0 — Multi-GPU + multi-context `--check-gpu` matrix
 
 Renumbered from v0.14.0 on 2026-12-05, when v0.14.0 took `cache move --relink`. Moved to the [multi-GPU roadmap](multi-gpu-roadmap.md) on 2026-10-31: its theme is GPU reach, not cache management, and it waits on hardware (a second GPU) rather than on anything in the v0.12.x line. `--check-gpu all`, `--check-gpu --context-sweep`, `--check-gpu --processes` and the gated-repo estimated verdict are all there, with the reference analysis for the RTX 5050 in the PCIEX2 slot.
