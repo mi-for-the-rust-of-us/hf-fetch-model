@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The lockfile moves the HTTP and TLS stack to its current releases:**
+  `reqwest` 0.13.6, `aws-lc-rs` 1.20.0 and `aws-lc-sys` 0.48.0. The
+  `ClientHello` is unchanged: `tests/tls.rs` still reads `X25519MLKEM768`
+  first from every client.
+
 ## [0.14.3] — Repo-level reads follow the shard index
 
 ### Added
