@@ -44,6 +44,14 @@ pub struct FetchConfig {
     pub(crate) include: Option<GlobSet>,
     /// Compiled exclude glob patterns. Matching files are skipped.
     pub(crate) exclude: Option<GlobSet>,
+    /// Precision variant of the weights to prefer, such as `fp16`.
+    pub(crate) variant: Option<String>,
+    /// Whether a download leaves out the `.safetensors` files a loader would
+    /// not fetch.
+    pub(crate) follow_loader: bool,
+    /// The include patterns added on top of a preset's own. What they match
+    /// is always downloaded, whatever `follow_loader` says.
+    pub(crate) always_keep: Option<GlobSet>,
     /// Number of files to download in parallel.
     pub(crate) concurrency: usize,
     /// Custom cache directory (overrides the default HF cache).
@@ -88,6 +96,9 @@ impl std::fmt::Debug for FetchConfig {
             .field("token", &self.token.as_ref().map(|_| "***"))
             .field("include", &self.include)
             .field("exclude", &self.exclude)
+            .field("variant", &self.variant)
+            .field("follow_loader", &self.follow_loader)
+            .field("always_keep", &self.always_keep)
             .field("concurrency", &self.concurrency)
             .field("output_dir", &self.output_dir)
             .field("timeout_per_file", &self.timeout_per_file)
@@ -155,6 +166,14 @@ impl FetchConfig {
         self.revision.as_deref()
     }
 
+    /// Returns the precision variant to prefer (see
+    /// [`FetchConfigBuilder::variant`]); `None` means the plain weights.
+    #[must_use]
+    pub fn variant(&self) -> Option<&str> {
+        // BORROW: explicit .as_deref() for Option<String> → Option<&str>
+        self.variant.as_deref()
+    }
+
     /// Returns the configured cache root (see
     /// [`FetchConfigBuilder::output_dir`]); `None` means the default `HF`
     /// cache.
@@ -172,6 +191,10 @@ pub struct FetchConfigBuilder {
     token: Option<String>,
     include_patterns: Vec<String>,
     exclude_patterns: Vec<String>,
+    /// How many of `include_patterns`, from the first, a preset put there.
+    preset_patterns: usize,
+    variant: Option<String>,
+    follow_loader: bool,
     concurrency: Option<usize>,
     output_dir: Option<PathBuf>,
     timeout_per_file: Option<Duration>,
@@ -223,6 +246,10 @@ impl FetchConfigBuilder {
     /// include pattern will be downloaded.
     ///
     /// Can be called multiple times to add multiple patterns.
+    ///
+    /// On top of [`Filter::safetensors`], a file that matches a pattern added
+    /// here is always downloaded: `.filter("*.safetensors")` turns off the
+    /// selection [`follow_loader`](Self::follow_loader) describes.
     #[must_use]
     pub fn filter(mut self, pattern: &str) -> Self {
         // BORROW: explicit .to_owned() for &str → owned String
@@ -238,6 +265,50 @@ impl FetchConfigBuilder {
     pub fn exclude(mut self, pattern: &str) -> Self {
         // BORROW: explicit .to_owned() for &str → owned String
         self.exclude_patterns.push(pattern.to_owned());
+        self
+    }
+
+    /// Prefers a precision variant of the weights, such as `fp16`: in each
+    /// folder that has it, `model.fp16.safetensors` is read instead of
+    /// `model.safetensors`. As in `diffusers`, a folder without the variant
+    /// keeps its plain file, and a repository with no such file at all is an
+    /// error.
+    ///
+    /// Used by the repo-level inspectors that take a [`FetchConfig`], such as
+    /// [`inspect_repo_safetensors_detailed_with_config`](crate::inspect_repo_safetensors_detailed_with_config),
+    /// and by downloads and download plans that
+    /// [follow the loader](Self::follow_loader). A download that does not
+    /// ignores it.
+    #[must_use]
+    pub fn variant(mut self, name: &str) -> Self {
+        // BORROW: explicit .to_owned() for &str → owned String
+        self.variant = Some(name.to_owned());
+        self
+    }
+
+    /// Downloads the `.safetensors` files a loader would, rather than every
+    /// one that passes the filters. [`Filter::safetensors`] turns this on
+    /// (since v0.14.4); a plain [`FetchConfig::builder`] does not.
+    ///
+    /// Left out are:
+    ///
+    /// - a precision variant beside its plain file (`model.fp16.safetensors`
+    ///   beside `model.safetensors`), or the reverse when
+    ///   [`variant`](Self::variant) asks for that variant;
+    /// - in a `diffusers` pipeline (a repository with a `model_index.json`),
+    ///   files without a standard weight name, such as the single-file
+    ///   checkpoints at the root;
+    /// - a second copy of the root weights, in a root
+    ///   `consolidated*.safetensors` or in `original/`, when its size matches.
+    ///
+    /// Files of other formats are not affected. A file that matches a pattern
+    /// added with [`filter`](Self::filter) is always downloaded, and a rule
+    /// that would leave nothing does not apply.
+    /// [`download_plan_detailed`](crate::download_plan_detailed) lists what
+    /// is left out.
+    #[must_use]
+    pub fn follow_loader(mut self, follow: bool) -> Self {
+        self.follow_loader = follow;
         self
     }
 
@@ -404,12 +475,20 @@ impl FetchConfigBuilder {
     pub fn build(self) -> Result<FetchConfig, FetchError> {
         let include = build_globset(&self.include_patterns)?;
         let exclude = build_globset(&self.exclude_patterns)?;
+        let added = self
+            .include_patterns
+            .get(self.preset_patterns..)
+            .unwrap_or_default();
+        let always_keep = build_globset(added)?;
 
         Ok(FetchConfig {
             revision: self.revision,
             token: self.token,
             include,
             exclude,
+            variant: self.variant,
+            follow_loader: self.follow_loader,
+            always_keep,
             concurrency: self.concurrency.unwrap_or(4),
             output_dir: self.output_dir,
             timeout_per_file: self.timeout_per_file,
@@ -471,9 +550,15 @@ pub struct Filter;
 impl Filter {
     /// Returns a builder pre-configured to download only `*.safetensors` files
     /// plus common config files.
+    ///
+    /// Since v0.14.4 it leaves out the files that only repeat the model, or
+    /// that its pipeline does not use: see
+    /// [`follow_loader`](FetchConfigBuilder::follow_loader). Add
+    /// `.filter("*.safetensors")` or `.follow_loader(false)` to download
+    /// every one.
     #[must_use]
     pub fn safetensors() -> FetchConfigBuilder {
-        Self::from_globs(PRESET_SAFETENSORS_GLOBS)
+        Self::from_globs(PRESET_SAFETENSORS_GLOBS).follow_loader(true)
     }
 
     /// Returns a builder pre-configured to download only GGUF files
@@ -510,6 +595,7 @@ impl Filter {
         for glob in globs {
             builder = builder.filter(glob);
         }
+        builder.preset_patterns = globs.len();
         builder
     }
 }
@@ -578,6 +664,29 @@ mod tests {
     #![allow(clippy::panic, clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn only_the_safetensors_preset_follows_the_loader() {
+        assert!(Filter::safetensors().build().unwrap().follow_loader);
+        for other in [
+            FetchConfig::builder(),
+            Filter::gguf(),
+            Filter::npz(),
+            Filter::pth(),
+            Filter::config_only(),
+        ] {
+            assert!(!other.build().unwrap().follow_loader);
+        }
+    }
+
+    #[test]
+    fn only_patterns_added_to_a_preset_are_always_kept() {
+        assert!(Filter::safetensors().build().unwrap().always_keep.is_none());
+        let config = Filter::safetensors().filter("original/*").build().unwrap();
+        let keep = config.always_keep.unwrap();
+        assert!(keep.is_match("original/model.safetensors"));
+        assert!(!keep.is_match("model.fp16.safetensors"));
+    }
 
     #[test]
     fn accessors_return_what_the_builder_set() {

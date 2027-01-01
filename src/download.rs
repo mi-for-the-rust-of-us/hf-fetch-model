@@ -18,7 +18,7 @@ use tokio::task::JoinSet;
 
 use crate::checksum;
 use crate::chunked;
-use crate::config::{FetchConfig, ProgressCallback, file_matches};
+use crate::config::{FetchConfig, ProgressCallback};
 use crate::error::{FetchError, FileFailure};
 use crate::progress;
 use crate::repo::{self, ModelRepo, RepoFile};
@@ -202,14 +202,13 @@ pub async fn download_all_files_map(
     // is complete *for this filter* is to compare against the remote
     // listing, which is one cheap HTTP call.
     tracing::debug!(repo_id = %repo_id, "listing repository files");
-    let include = config.and_then(|c| c.include.as_ref());
-    let exclude = config.and_then(|c| c.exclude.as_ref());
+    // BORROW: explicit .clone() for the owned repo id the listing takes
     let all_files = repo::list_repo_files(&repo, repo_id.clone()).await?;
-    let files: Vec<_> = all_files
-        .into_iter()
+    let files = match config {
         // BORROW: explicit .as_str() instead of Deref coercion
-        .filter(|f| file_matches(f.filename.as_str(), include, exclude))
-        .collect();
+        Some(config) => files_to_fetch(repo_id.as_str(), all_files, config).await?,
+        None => all_files,
+    };
 
     // Every selected name is joined to `snapshots/{commit}/` below, first by
     // the cache fast-path and then by the download itself, so the whole
@@ -387,6 +386,42 @@ pub async fn download_all_files_map(
     let file_map = validate_download_results(file_map, failures, repo_id.as_str())?;
     tracing::debug!(files_downloaded = file_map.len(), "download complete");
     Ok(DownloadOutcome::Downloaded(file_map))
+}
+
+/// The files of a listing to download under `config`, which logs those left
+/// out because a loader would not fetch them.
+///
+/// The plain listing has no sizes, so a second one is requested in the rare
+/// case where a size decides: a file named like a second copy of the weights.
+///
+/// # Errors
+///
+/// As [`crate::plan::choose_files`].
+async fn files_to_fetch(
+    repo_id: &str,
+    listed: Vec<RepoFile>,
+    config: &FetchConfig,
+) -> Result<Vec<RepoFile>, FetchError> {
+    // BORROW: explicit .as_str() instead of Deref coercion
+    let names = listed.iter().map(|f| f.filename.as_str());
+    let listed = if config.follow_loader && crate::select::sizes_needed(names) {
+        let client = chunked::build_client(config.token())?;
+        repo::list_repo_files_with_metadata(repo_id, config.token(), config.revision(), &client)
+            .await?
+    } else {
+        listed
+    };
+    let chosen = crate::plan::choose_files(repo_id, listed, config).await?;
+    if let Some(reason) = chosen.pipeline_unread {
+        tracing::warn!(repo_id, %reason, "model_index.json could not be read; not treated as a pipeline");
+    }
+    for file in &chosen.left_out {
+        tracing::debug!(filename = %file.filename, reason = ?file.reason, "left out");
+    }
+    for folder in &chosen.variant_missing {
+        tracing::debug!(%folder, "no file of the variant asked for; using the others");
+    }
+    Ok(chosen.files)
 }
 
 // ---------------------------------------------------------------------------

@@ -83,11 +83,14 @@
 //! Sharded repos (those with `model.safetensors.index.json`) work
 //! transparently: [`inspect_repo_safetensors`] reads every shard's header in
 //! parallel and returns a flat per-file result list, and
-//! [`fetch_shard_index`] reads the index alone. Since v0.14.3 a repo-level
-//! read follows the index: a `.safetensors` file it does not name, such as
-//! the second copy of the weights `openai/gpt-oss-20b` keeps in `original/`,
-//! is left out, and [`inspect_repo_safetensors_detailed`] returns those
-//! files in a [`RepoSafetensors`] beside the shards. These seven, and the
+//! [`fetch_shard_index`] reads the index alone. A repo-level read counts each
+//! weight once: it reads the files `transformers` or `diffusers` would load,
+//! following the shard index (v0.14.3), a pipeline's `model_index.json` and
+//! the plain file rather than a variant beside it (v0.14.4). The others, such
+//! as the second copy of the weights `openai/gpt-oss-20b` keeps in
+//! `original/`, are left out, and [`inspect_repo_safetensors_detailed`]
+//! returns them in a [`RepoSafetensors`] beside the shards, each with its
+//! [`LeftOutReason`]. These seven, and the
 //! `config.json` / `adapter_config.json` readers [`fetch_model_config`] and
 //! [`fetch_adapter_config`], each have a `_with_config` twin (v0.12.3; v0.14.3
 //! for [`inspect_repo_safetensors_detailed`]) that
@@ -215,7 +218,9 @@
 //! file counts; [`cache::repo_status`] gives a per-file `Complete` / `Partial` /
 //! `Missing` / `Excluded` breakdown for one repo (since v0.10.5, partials are
 //! attributed per-file via each file's own `blobs/<sha256>.chunked.part` temp
-//! blob rather than a repo-level heuristic); [`cache::verify_cache`] re-checks
+//! blob rather than a repo-level heuristic), and
+//! [`cache::repo_status_with_config`] gives it for one download's
+//! [`FetchConfig`] (v0.14.4); [`cache::verify_cache`] re-checks
 //! `SHA256` digests of cached files against `HuggingFace` LFS metadata; and
 //! [`cache::find_partial_files`] locates `.chunked.part` orphans from
 //! interrupted downloads.
@@ -359,6 +364,7 @@ pub mod plan;
 pub mod progress;
 pub mod repo;
 mod retry;
+mod select;
 
 pub use chunked::build_client;
 pub use config::{
@@ -383,8 +389,8 @@ pub use inspect::{
     inspect_repo_safetensors_with_config, inspect_safetensors, inspect_safetensors_with_config,
 };
 // The result types of `inspect_repo_safetensors_detailed` (v0.14.3).
-pub use inspect::{LeftOutFile, RepoSafetensors};
-pub use plan::{DownloadPlan, FilePlan, download_plan};
+pub use inspect::{LeftOutFile, LeftOutReason, RepoSafetensors};
+pub use plan::{DetailedPlan, DownloadPlan, FilePlan, download_plan, download_plan_detailed};
 pub use progress::{ProgressEvent, ProgressReceiver};
 
 use std::collections::HashMap;
@@ -780,10 +786,13 @@ pub fn download_files_with_config_blocking(
 
 /// Downloads files according to an existing [`DownloadPlan`].
 ///
-/// Only uncached files in the plan are downloaded. The `config` controls
-/// authentication, progress, timeouts, and performance settings.
-/// Use [`DownloadPlan::recommended_config()`] to compute an optimized config,
-/// or override specific fields via [`DownloadPlan::recommended_config_builder()`].
+/// A plan with nothing left to download returns at once. Otherwise this is
+/// [`download_with_config()`]: `config`, not the plan, decides which files are
+/// fetched, so give it the filters the plan was made with.
+///
+/// [`DownloadPlan::recommended_config()`] has no filters and fetches the
+/// whole repository, files the plan leaves out included. Add yours through
+/// [`DownloadPlan::recommended_config_builder()`].
 ///
 /// # Errors
 ///

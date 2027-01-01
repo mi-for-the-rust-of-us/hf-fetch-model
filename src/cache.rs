@@ -65,11 +65,11 @@ pub struct Snapshot {
     /// The `--preset` value used at download time, if any. One of
     /// `"safetensors"`, `"gguf"`, `"npz"`, `"pth"`, `"config-only"`.
     pub preset: Option<String>,
-    /// `--filter` glob patterns used at download time. Reserved for a later
-    /// patch that adds `status --filter`; not yet consumed by `status`.
+    /// `--filter` glob patterns used at download time. Since v0.14.4,
+    /// `status` applies them along with the recorded preset.
     pub filter: Vec<String>,
-    /// `--exclude` glob patterns used at download time. Reserved for a later
-    /// patch that adds `status --exclude`; not yet consumed by `status`.
+    /// `--exclude` glob patterns used at download time. Since v0.14.4,
+    /// `status` applies them along with the recorded preset.
     pub exclude: Vec<String>,
 }
 
@@ -93,13 +93,22 @@ pub fn snapshot_path(repo_dir: &Path) -> PathBuf {
 /// if the file is present but its JSON cannot be parsed (e.g. corruption or
 /// a future schema version this binary cannot understand).
 pub fn read_snapshot(repo_dir: &Path) -> Result<Option<Snapshot>, FetchError> {
+    read_sidecar(repo_dir)
+}
+
+/// Reads the sidecar file as a `T`; `Ok(None)` when there is none.
+///
+/// # Errors
+///
+/// As [`read_snapshot`].
+fn read_sidecar<T: serde::de::DeserializeOwned>(repo_dir: &Path) -> Result<Option<T>, FetchError> {
     let path = snapshot_path(repo_dir);
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(FetchError::Io { path, source: e }),
     };
-    let snapshot: Snapshot = serde_json::from_slice(&bytes).map_err(|e| {
+    let snapshot: T = serde_json::from_slice(&bytes).map_err(|e| {
         FetchError::InvalidArgument(format!("failed to parse snapshot {}: {e}", path.display()))
     })?;
     Ok(Some(snapshot))
@@ -128,11 +137,67 @@ pub fn read_snapshot(repo_dir: &Path) -> Result<Option<Snapshot>, FetchError> {
 /// Returns [`FetchError::Io`] if the rename fails (e.g. across
 /// filesystems).
 pub fn write_snapshot(repo_dir: &Path, snapshot: &Snapshot) -> Result<(), FetchError> {
+    write_sidecar(repo_dir, snapshot)
+}
+
+/// Writes `snapshot` as the sidecar file, atomically.
+///
+/// # Errors
+///
+/// As [`write_snapshot`].
+fn write_sidecar<T: Serialize>(repo_dir: &Path, snapshot: &T) -> Result<(), FetchError> {
     let path = snapshot_path(repo_dir);
     let tmp = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(snapshot)
         .map_err(|e| FetchError::InvalidArgument(format!("failed to serialize snapshot: {e}")))?;
     crate::atomic_write::write_atomic_sync(&path, &tmp, &bytes)
+}
+
+/// The sidecar as written: a [`Snapshot`], and the variant beside its fields.
+///
+/// The variant is not a field of [`Snapshot`], which callers build literally.
+/// Versions before v0.14.4 ignore the extra key.
+#[derive(Serialize, Deserialize)]
+struct SnapshotVariant<T> {
+    /// The fields of [`Snapshot`].
+    #[serde(flatten)]
+    snapshot: T,
+    /// The `--variant` value used at download time, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    variant: Option<String>,
+}
+
+/// [`write_snapshot`], recording as well the precision variant that was
+/// downloaded (`--variant fp16`), for [`read_snapshot_variant`].
+///
+/// # Errors
+///
+/// Returns [`FetchError::InvalidArgument`] if `serde_json` cannot serialize
+/// the snapshot.
+/// Returns [`FetchError::Io`] if the file cannot be written or renamed.
+pub fn write_snapshot_with_variant(
+    repo_dir: &Path,
+    snapshot: &Snapshot,
+    variant: Option<&str>,
+) -> Result<(), FetchError> {
+    write_sidecar(
+        repo_dir,
+        &SnapshotVariant {
+            snapshot,
+            variant: variant.map(str::to_owned),
+        },
+    )
+}
+
+/// Reads the variant [`write_snapshot_with_variant`] recorded, if any.
+///
+/// # Errors
+///
+/// Returns [`FetchError::Io`] if the sidecar exists but cannot be read.
+/// Returns [`FetchError::InvalidArgument`] if it is not valid `JSON`.
+pub fn read_snapshot_variant(repo_dir: &Path) -> Result<Option<String>, FetchError> {
+    let sidecar: Option<SnapshotVariant<serde::de::IgnoredAny>> = read_sidecar(repo_dir)?;
+    Ok(sidecar.and_then(|s| s.variant))
 }
 
 /// Reconstructs a repo ID from a `models--org--name` directory name.
@@ -463,21 +528,11 @@ pub async fn repo_status(
 ) -> Result<RepoStatus, FetchError> {
     let revision = revision.unwrap_or("main");
     let cache_dir = hf_cache_dir()?;
-    let repo_dir = crate::cache_layout::repo_dir(&cache_dir, repo_id);
-
-    // Read commit hash from refs file if available.
-    let commit_hash = read_ref(&repo_dir, revision);
 
     // Fetch remote file list with sizes.
     let client = crate::chunked::build_client(token)?;
     let remote_files =
         crate::repo::list_repo_files_with_metadata(repo_id, token, Some(revision), &client).await?;
-
-    // Determine snapshot directory.
-    // BORROW: explicit .as_deref() for Option<String> → Option<&str>
-    let snapshot_dir = commit_hash
-        .as_deref()
-        .map(|hash| crate::cache_layout::snapshot_dir(&repo_dir, hash));
 
     // Compile preset globs once, outside the per-file loop. `compile_glob_patterns`
     // already returns `Ok(None)` for empty slices, so an empty `Some(&[])`
@@ -490,6 +545,83 @@ pub async fn repo_status(
         None
     };
 
+    Ok(status_of_listing(
+        repo_id,
+        revision,
+        &cache_dir,
+        &remote_files,
+        |name| preset_globset.as_ref().is_none_or(|gs| gs.is_match(name)),
+    ))
+}
+
+/// [`repo_status`] for what a download under `config` would fetch: an absent
+/// file that `config` filters out, or leaves out because a loader would not
+/// fetch it ([`crate::FetchConfigBuilder::follow_loader`]), is
+/// [`FileStatus::Excluded`], not [`FileStatus::Missing`].
+///
+/// The token, the revision and the cache directory come from `config` too.
+///
+/// # Errors
+///
+/// Returns [`FetchError::Http`] if a request fails.
+/// Returns [`FetchError::RepoNotFound`] if the repository does not exist.
+/// Returns [`FetchError::Io`] if the cache directory cannot be resolved, or
+/// a cached `model_index.json` cannot be read.
+/// Returns [`FetchError::InvalidArgument`] if `config` follows the loader and
+/// asks for a variant no file has.
+pub async fn repo_status_with_config(
+    repo_id: &str,
+    config: &crate::FetchConfig,
+) -> Result<RepoStatus, FetchError> {
+    let revision = config.revision().unwrap_or("main");
+    let cache_dir = config
+        .output_dir()
+        .map_or_else(hf_cache_dir, |dir| Ok(dir.to_path_buf()))?;
+    let client = crate::chunked::build_client(config.token())?;
+    let remote_files = crate::repo::list_repo_files_with_metadata(
+        repo_id,
+        config.token(),
+        Some(revision),
+        &client,
+    )
+    .await?;
+    // BORROW: explicit .clone() — the choice consumes the listing
+    let chosen = crate::plan::choose_files(repo_id, remote_files.clone(), config).await?;
+    let wanted: std::collections::HashSet<&str> = chosen
+        .files
+        .iter()
+        // BORROW: explicit .as_str() instead of Deref coercion
+        .map(|f| f.filename.as_str())
+        .collect();
+    Ok(status_of_listing(
+        repo_id,
+        revision,
+        &cache_dir,
+        &remote_files,
+        |name| wanted.contains(name),
+    ))
+}
+
+/// Compares `remote_files` with the cache under `cache_dir`. A file that is
+/// absent, and that `wanted` refuses, is [`FileStatus::Excluded`].
+fn status_of_listing(
+    repo_id: &str,
+    revision: &str,
+    cache_dir: &Path,
+    remote_files: &[crate::repo::RepoFile],
+    wanted: impl Fn(&str) -> bool,
+) -> RepoStatus {
+    let repo_dir = crate::cache_layout::repo_dir(cache_dir, repo_id);
+
+    // Read commit hash from refs file if available.
+    let commit_hash = read_ref(&repo_dir, revision);
+
+    // Determine snapshot directory.
+    // BORROW: explicit .as_deref() for Option<String> → Option<&str>
+    let snapshot_dir = commit_hash
+        .as_deref()
+        .map(|hash| crate::cache_layout::snapshot_dir(&repo_dir, hash));
+
     // The `.incomplete` temp files of `hf-hub` / `huggingface_hub`, read once
     // here rather than once per listed file: a repo can list thousands.
     let incomplete = incomplete_sizes(&crate::cache_layout::blobs_dir(&repo_dir));
@@ -497,7 +629,7 @@ pub async fn repo_status(
     // Cross-reference remote files against local state.
     let mut files: Vec<(String, FileStatus)> = Vec::with_capacity(remote_files.len());
 
-    for remote in &remote_files {
+    for remote in remote_files {
         let expected_size = remote.size.unwrap_or(0);
 
         let local_path = snapshot_dir
@@ -544,15 +676,12 @@ pub async fn repo_status(
                 local_size: part_size,
                 expected_size,
             }
-        } else if preset_globset
-            .as_ref()
-            // BORROW: explicit .as_str() — globset matches against &str
-            .is_some_and(|gs| !gs.is_match(remote.filename.as_str()))
-        {
-            // File is absent AND the active preset deliberately excludes it.
-            FileStatus::Excluded { expected_size }
-        } else {
+        // BORROW: explicit .as_str() instead of Deref coercion
+        } else if wanted(remote.filename.as_str()) {
             FileStatus::Missing { expected_size }
+        } else {
+            // Absent, and deliberately not downloaded.
+            FileStatus::Excluded { expected_size }
         };
 
         // BORROW: explicit .clone() for owned String
@@ -562,12 +691,12 @@ pub async fn repo_status(
     files.sort_by(|(a, _), (b, _)| a.cmp(b));
 
     // BORROW: explicit .to_owned() for &str → owned String field
-    Ok(RepoStatus {
+    RepoStatus {
         repo_id: repo_id.to_owned(),
         commit_hash,
         cache_path: repo_dir,
         files,
-    })
+    }
 }
 
 /// Summary of a single cached model (local-only, no API calls).
@@ -3970,5 +4099,80 @@ mod tests {
         assert!(a.starts_with("device "), "got {a}");
         assert_eq!(volume_label(&tmp.path().join("sub")), Some(a));
         assert_eq!(volume_label(&tmp.path().join("missing")), None);
+    }
+
+    #[test]
+    fn the_sidecar_records_the_variant_beside_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = Snapshot {
+            version: SNAPSHOT_VERSION,
+            revision: "main".to_owned(),
+            preset: Some("safetensors".to_owned()),
+            filter: Vec::new(),
+            exclude: Vec::new(),
+        };
+        assert_eq!(read_snapshot_variant(dir.path()).unwrap(), None);
+
+        write_snapshot_with_variant(dir.path(), &snapshot, Some("fp16")).unwrap();
+        assert_eq!(
+            read_snapshot_variant(dir.path()).unwrap().as_deref(),
+            Some("fp16")
+        );
+        // What a version before v0.14.4 reads.
+        assert_eq!(read_snapshot(dir.path()).unwrap(), Some(snapshot.clone()));
+
+        // Without a variant the file is the one older versions write.
+        write_snapshot_with_variant(dir.path(), &snapshot, None).unwrap();
+        let with_none = std::fs::read(snapshot_path(dir.path())).unwrap();
+        write_snapshot(dir.path(), &snapshot).unwrap();
+        assert_eq!(std::fs::read(snapshot_path(dir.path())).unwrap(), with_none);
+        assert_eq!(read_snapshot_variant(dir.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn an_absent_file_is_excluded_when_the_download_did_not_want_it() {
+        let root = tempfile::tempdir().unwrap();
+        let repo_dir = crate::cache_layout::repo_dir(root.path(), "org/model");
+        std::fs::create_dir_all(repo_dir.join("refs")).unwrap();
+        std::fs::write(repo_dir.join("refs").join("main"), "c0ffee").unwrap();
+        let snapshot = crate::cache_layout::snapshot_dir(&repo_dir, "c0ffee");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        for name in ["model.safetensors", "README.md"] {
+            std::fs::write(snapshot.join(name), "1234").unwrap();
+        }
+        let listing = [
+            "README.md",
+            "config.json",
+            "model.fp16.safetensors",
+            "model.safetensors",
+        ]
+        .map(|name| crate::repo::RepoFile {
+            filename: name.to_owned(),
+            size: Some(4),
+            sha256: None,
+        });
+        let wanted = |name: &str| matches!(name, "config.json" | "model.safetensors");
+        let result = status_of_listing("org/model", "main", root.path(), &listing, wanted);
+        let by_name: Vec<(&str, &FileStatus)> = result
+            .files
+            .iter()
+            .map(|(name, state)| (name.as_str(), state))
+            .collect();
+        assert!(
+            matches!(
+                by_name.as_slice(),
+                [
+                    // Not wanted, but there: the user has it.
+                    ("README.md", FileStatus::Complete { local_size: 4 }),
+                    ("config.json", FileStatus::Missing { expected_size: 4 }),
+                    (
+                        "model.fp16.safetensors",
+                        FileStatus::Excluded { expected_size: 4 }
+                    ),
+                    ("model.safetensors", FileStatus::Complete { local_size: 4 }),
+                ]
+            ),
+            "{by_name:?}"
+        );
     }
 }

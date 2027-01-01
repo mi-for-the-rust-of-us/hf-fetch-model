@@ -8,11 +8,11 @@
 
 A Rust library and CLI for downloading, inspecting and managing HuggingFace models, and the cache they live in. Multi-connection parallel downloads, file filtering, checksum verification and retry; remote tensor-header inspection (`.safetensors`, NumPy `.npz`, `.gguf`, PyTorch `.pth`), structural comparison and GPU-fit planning, all without downloading weight data; and a cache you can measure, verify against the Hub, deduplicate, and move to another disk while every tool still finds it.
 
-> 🆕 **`0.14.3` stops counting a model twice when its repo keeps a second copy of the weights.** `inspect <repo>`, `diff` and the safetensors sizes in `quants` used to add up every `.safetensors` file in a repo. `openai/gpt-oss-20b` keeps its weights twice, as three shards and again in `original/`, so hf-fm reported 25.63 GiB for a 12.82 GiB model, and 121.54 GiB for `gpt-oss-120b`'s 60.77 GiB. When a repo has a `model.safetensors.index.json`, hf-fm now reads only the shards it names, as `transformers` does, and names the files it left out on stderr, so `--json` stays pure JSON. A repo without an index is read whole, as before. Library callers get `inspect_repo_safetensors_detailed`, which returns the left-out files beside the shards. See the [CHANGELOG](CHANGELOG.md).
+> 🆕 **`0.14.4` downloads and counts each model once, in the cases 0.14.3 left open.** Many repos hold their weights several times: in two precisions, as a `diffusers` pipeline and again as one file, or in a second layout. `--preset safetensors` now fetches what `diffusers` or `transformers` needs and names the rest: SDXL base 1.0 is 13.24 GiB instead of 32.82, and `openai/gpt-oss-20b` 12.84 instead of 25.66. On 146 popular pipelines and variants, it picks the same `.safetensors` files as `diffusers` 0.44.0. **This changes a default: add `--filter "*.safetensors"` to download every file as before.** `--variant fp16` takes the half-precision files (6.62 GiB for SDXL), for downloads, `inspect` and `diff`. `inspect <repo>`, `diff`, `quants` and `status` follow the same idea, and JSON output lists what was left out. See the [CHANGELOG](CHANGELOG.md).
+
+> 🚀 **`0.14.3` stops counting a model twice when its repo keeps a second copy of the weights.** `inspect <repo>`, `diff` and the safetensors sizes in `quants` used to add up every `.safetensors` file in a repo. `openai/gpt-oss-20b` keeps its weights twice, as three shards and again in `original/`, so hf-fm reported 25.63 GiB for a 12.82 GiB model, and 121.54 GiB for `gpt-oss-120b`'s 60.77 GiB. When a repo has a `model.safetensors.index.json`, hf-fm now reads only the shards it names, as `transformers` does, and names the files it left out on stderr, so `--json` stays pure JSON. A repo without an index is read whole, as before. Library callers get `inspect_repo_safetensors_detailed`, which returns the left-out files beside the shards. See the [CHANGELOG](CHANGELOG.md).
 
 > 🚀 **`0.14.2` checks the post-quantum order on the wire, and its minimum Rust version now holds for a fresh install.** 0.14.1 made every connection offer the hybrid `X25519MLKEM768` first. CI now reads the `ClientHello` each client actually sends: hf-fm's own, both of `hf-hub`'s, and Xet's, on loopback, so nothing leaves the machine. A dependency release that changed the order would now fail the build. The minimum Rust version moves from 1.91 to 1.95: `cargo install hf-fetch-model` without `--locked` already pulled `hf-xet` 1.8.2, which needs 1.95, so 1.91 held only with this repository's lockfile. `inspect` also opens GGUF files holding ternary `PTQ1_0` tensors (anamnesis 0.7.13), and a file that fails to parse is now reported as `failed to inspect <file>: <reason>`, not as a "safetensors header error". See the [CHANGELOG](CHANGELOG.md).
-
-> 🚀 **`0.14.1` makes every connection offer post-quantum key exchange first.** hf-fm now requires `rustls` 0.23.49, so the Hub API, `hf-hub` and Xet downloads all offer the hybrid `X25519MLKEM768` (classical `X25519` plus ML-KEM-768) ahead of the classical groups, against traffic recorded now and decrypted later. Earlier builds offered it last: HuggingFace's servers asked for it anyway, at one extra round trip on each first handshake (about 14 ms to `huggingface.co`, 90 ms to the Xet server, here), and a server that did not ask got classical `X25519`. Library users, candle-mi included, get the new order through the version floor with no code change. Also: a tutorial on [replacing the disk your moved models live on](docs/tutorials/replace-the-disk-your-moved-models-live-on.md). See the [CHANGELOG](CHANGELOG.md).
 
 ## Table of contents
 
@@ -122,31 +122,45 @@ Exact match:
   Languages:    en, fr, es, de, it, pt, nl, zh, ja, ko, ar
 
 $ hf-fm list-files mistralai/Ministral-3-3B-Instruct-2512 --preset safetensors
-  File                                               Size      SHA256
-  model-00001-of-00002.safetensors                 3.68 GiB    a1b2c3d4e5f6
-  model-00002-of-00002.safetensors                 2.88 GiB    f6e5d4c3b2a1
-  config.json                                        856 B     —
-  ...
-  7 files, 6.57 GiB total
+Left out 1 file (4.35 GiB) holding a second copy of the weights: consolidated.safetensors
+Hint: add --filter "*.safetensors" to include every file
+  File                         Size  SHA256
+
+  SYSTEM_PROMPT.txt         2.3 KiB  —
+  config.json               1.9 KiB  —
+…
+  model.safetensors        4.35 GiB  728f1826cd0e
+…
+  ────────────────────────────────────────────────
+  9 files, 4.38 GiB total
+  — = not an LFS file (no SHA256 tracked by the Hub)
 
 $ hf-fm mistralai/Ministral-3-3B-Instruct-2512 --preset safetensors --dry-run
+Left out 1 file (4.35 GiB) holding a second copy of the weights: consolidated.safetensors
+Hint: add --filter "*.safetensors" to include every file
   Repo:     mistralai/Ministral-3-3B-Instruct-2512
   Revision: main
+  Filter:   active (preset or --filter)
 
-  File                                               Size      Status
-  model-00001-of-00002.safetensors                 3.68 GiB    to download
-  model-00002-of-00002.safetensors                 2.88 GiB    to download
-  ...
-  Total: 6.57 GiB (7 files, 0 cached, 7 to download)
+  File                         Size  Status
+  ────────────────────── ──────────  ────────────
+  SYSTEM_PROMPT.txt         2.3 KiB  to download
+  config.json               1.9 KiB  to download
+…
+  model.safetensors        4.35 GiB  to download
+…
+  ─────────────────────────────────────────────
+  Total: 4.38 GiB (9 files, 0 cached, 9 to download)
+  Download: 4.38 GiB
 
   Recommended config:
-    concurrency:        2
+    concurrency:        4
     connections/file:   8
     chunk threshold:  100 MiB
 
 $ hf-fm mistralai/Ministral-3-3B-Instruct-2512 --preset safetensors
+…
 Downloaded to: ~/.cache/huggingface/hub/models--mistralai--Ministral-3-3B.../snapshots/...
-  6.57 GiB in 18.2s (369.1 MiB/s)
 
 # Download to flat layout (files directly in ./models/)
 $ hf-fm mistralai/Ministral-3-3B-Instruct-2512 --preset safetensors --flat --output-dir ./models
@@ -208,8 +222,8 @@ $ hf-fm diff RedHatAI/Llama-3.2-1B-Instruct-FP8 casperhansen/llama-3.2-1b-instru
   A: 371 tensors | B: 370 tensors | only-A: 337 | only-B: 336 | differ: 34 | match: 0
 
 $ hf-fm diff openai/gpt-oss-20b openai/gpt-oss-120b --dtypes
-Left out 1 file (12.82 GiB) not named by model.safetensors.index.json in openai/gpt-oss-20b: original/model.safetensors
-Left out 7 files (60.77 GiB) not named by model.safetensors.index.json in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
+Left out 1 file (12.82 GiB) not named by the shard index in openai/gpt-oss-20b: original/model.safetensors
+Left out 7 files (60.77 GiB) not named by the shard index in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
   A: openai/gpt-oss-20b
   B: openai/gpt-oss-120b
 
@@ -220,8 +234,8 @@ Left out 7 files (60.77 GiB) not named by model.safetensors.index.json in openai
   A: 459 tensors, 12.82 GiB | B: 687 tensors, 60.77 GiB | Δ: +228 tensors, +47.95 GiB
 
 $ hf-fm diff openai/gpt-oss-20b openai/gpt-oss-120b --collapse --limit 3
-Left out 1 file (12.82 GiB) not named by model.safetensors.index.json in openai/gpt-oss-20b: original/model.safetensors
-Left out 7 files (60.77 GiB) not named by model.safetensors.index.json in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
+Left out 1 file (12.82 GiB) not named by the shard index in openai/gpt-oss-20b: original/model.safetensors
+Left out 7 files (60.77 GiB) not named by the shard index in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
   A: openai/gpt-oss-20b
   B: openai/gpt-oss-120b
 
@@ -371,7 +385,7 @@ Cache: C:\Users\Eric JACOPIN\.cache\huggingface\hub
     1                159.05 GiB           -  mntss/clt-gemma-2-2b-2.5M                                   53
     2                 78.92 GiB   38.30 GiB  bluelightai/clt-qwen3-1.7b-base-20k                         88
     3                 46.09 GiB   22.42 GiB  bluelightai/clt-qwen3-0.6b-base-20k                         88
-    4                 34.54 GiB           -  datasets/TheQweaker/rented_boxes                          1952  ●
+…
     5                 32.39 GiB   15.60 GiB  bluelightai-dev/clt-Qwen3-0.6B-Base-16k-test                87
 …
   ─────────────────────────────────────────────────────────────────────────────────────────────────────────

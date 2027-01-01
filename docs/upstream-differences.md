@@ -48,6 +48,23 @@ hf-fetch-model sets a 30-second connect timeout on its own two HTTP clients (`bu
 
 ---
 
+## Which weight files a preset downloads
+
+`huggingface_hub`'s `snapshot_download` fetches every file its patterns allow, so `allow_patterns="*.safetensors"` downloads a model as many times as its repo stores it. The libraries on top choose better, each for the repos it loads: `diffusers` reads `model_index.json` and takes one variant, and `transformers` follows the shard index.
+
+hf-fetch-model's `--preset safetensors` makes that choice for any repo (since v0.14.4; [rules](cli-reference.md#what---preset-safetensors-leaves-out)). For a pipeline it picks the `.safetensors` files `DiffusionPipeline.download` picks. The two were compared on 2027-01-01 against `diffusers` 0.44.0, on 89 popular pipelines and 57 variants of them: the same files in all 146 cases.
+
+It departs from the loaders on purpose, each time to keep a file rather than lose one:
+
+- **The shard index does not limit a download.** `transformers` loads only what the index names, but many repos keep parts of the model beside it that other code reads, such as `mtp.safetensors`. Reports (`inspect <repo>`, `diff`) do follow the index.
+- **An unreadable `model_index.json` does not stop a download.** hf-fetch-model says so and treats the repo as an ordinary one. It does the same, without a note, when the file is not a `diffusers` one: it has no `_class_name`, or names no component, as in `meituan-longcat/LongCat-Video`.
+- **Weights that exist only under an unusual name are kept:** a variant with no plain file beside it, and a component folder with no standard weight name. Where `diffusers` finds nothing it can load, it stops with an error.
+- **Only a precision counts as a variant to leave out** (`fp16`, `bf16`, `8bit`, `non_ema` and the like). `diffusers` takes any word between the dots for one, so it would skip a `model.mtp.safetensors`.
+
+**Files:** `select.rs` (`select_for_download`), `plan.rs` (`choose_files`).
+
+---
+
 ## Removed in the October 2026 review
 
 Three entries from the April 2026 review no longer describe a difference:

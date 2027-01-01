@@ -25,8 +25,8 @@ use hf_fetch_model::peek;
 use hf_fetch_model::progress::IndicatifProgress;
 use hf_fetch_model::repo;
 use hf_fetch_model::{
-    DownloadPlan, FetchConfig, FetchConfigBuilder, FetchError, Filter, HttpRangeReader, RangeStats,
-    compile_glob_patterns, file_matches, has_glob_chars,
+    DetailedPlan, DownloadPlan, FetchConfig, FetchConfigBuilder, FetchError, Filter,
+    HttpRangeReader, RangeStats, compile_glob_patterns, file_matches, has_glob_chars,
 };
 
 #[path = "../format.rs"]
@@ -107,8 +107,20 @@ struct DownloadArgs {
     exclude: Vec<String>,
 
     /// Filter preset.
+    ///
+    /// `safetensors` also leaves out the `.safetensors` files that repeat the
+    /// model (another precision, a second copy) or that its pipeline does not
+    /// use, and names them; `--filter "*.safetensors"` brings them back.
     #[arg(long, value_enum)]
     preset: Option<Preset>,
+
+    /// Download this precision variant of the weights, such as `fp16`, where the repo has it.
+    ///
+    /// For `--preset safetensors`. As in `diffusers`, a folder without the
+    /// variant keeps its plain file and is named on stderr; a repo with no
+    /// such file at all is an error.
+    #[arg(long, value_name = "NAME", requires = "preset")]
+    variant: Option<String>,
 
     /// Output directory (default: HF cache).
     #[arg(long)]
@@ -372,9 +384,9 @@ See also: hf-fm list-families, hf-fm discover")]
         /// Authentication token (default: `HF_TOKEN`, else the token file `hf auth login` writes).
         #[arg(long)]
         token: Option<String>,
-        /// Re-evaluate which remote files are deliberate skips. Files not
-        /// matching this preset's glob list are reported as `excluded`
-        /// instead of `MISSING`. Overrides any value persisted by
+        /// Re-evaluate which remote files are deliberate skips. Files this
+        /// preset would not download are reported as `excluded` instead of
+        /// `MISSING`. Overrides any value persisted by
         /// `download --preset` in the per-repo `.hf-fm-snapshot.json` sidecar.
         #[arg(long, value_enum)]
         preset: Option<Preset>,
@@ -407,6 +419,13 @@ See also: hf-fm list-families, hf-fm discover")]
         /// Git revision for model B.
         #[arg(long)]
         revision_b: Option<String>,
+        /// Precision variant of model A's weights, such as `fp16` (see `inspect --variant`).
+        #[arg(long, value_name = "NAME")]
+        variant_a: Option<String>,
+        /// Precision variant of model B's weights; give the same repo twice
+        /// to compare its plain weights with a variant of them.
+        #[arg(long, value_name = "NAME")]
+        variant_b: Option<String>,
         /// Authentication token (default: `HF_TOKEN`, else the token file `hf auth login` writes).
         #[arg(long)]
         token: Option<String>,
@@ -570,6 +589,14 @@ See also: hf-fm list-families, hf-fm discover")]
         /// Specific tensor file (`.safetensors` / `.gguf` / `.npz` / `.pth`),
         /// numeric index from `--list`, or omit for all.
         filename: Option<String>,
+        /// Read this precision variant of the weights, such as `fp16`, where the repo has it.
+        ///
+        /// In each folder, `model.fp16.safetensors` is read instead of
+        /// `model.safetensors`. As in `diffusers`, a folder without the
+        /// variant keeps its plain file and is named on stderr; a repo with
+        /// no such file at all is an error. Applies to the whole-repo view.
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["filename", "list", "pick"])]
+        variant: Option<String>,
         /// Git revision (branch, tag, or commit SHA).
         #[arg(long)]
         revision: Option<String>,
@@ -1270,6 +1297,8 @@ fn run(cli: Cli) -> Result<(), FetchError> {
             repo_b,
             revision_a,
             revision_b,
+            variant_a,
+            variant_b,
             token,
             cached,
             filter,
@@ -1283,6 +1312,8 @@ fn run(cli: Cli) -> Result<(), FetchError> {
             repo_b.as_str(),
             revision_a.as_deref(),
             revision_b.as_deref(),
+            variant_a.as_deref(),
+            variant_b.as_deref(),
             token.as_deref(),
             cached,
             filter.as_deref(),
@@ -1360,6 +1391,7 @@ fn run(cli: Cli) -> Result<(), FetchError> {
         Some(Commands::Inspect {
             repo_id,
             filename,
+            variant,
             revision,
             token,
             cached,
@@ -1378,6 +1410,7 @@ fn run(cli: Cli) -> Result<(), FetchError> {
         }) => run_inspect(
             repo_id.as_str(),
             filename.as_deref(),
+            variant.as_deref(),
             revision.as_deref(),
             token.as_deref(),
             cached,
@@ -1608,6 +1641,13 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
         )));
     }
 
+    if args.variant.is_some() && !matches!(args.preset, Some(Preset::Safetensors)) {
+        return Err(FetchError::InvalidArgument(
+            // BORROW: explicit .to_owned() for &str → owned String
+            "--variant needs --preset safetensors".to_owned(),
+        ));
+    }
+
     if dry_run {
         return run_dry_run(repo_id, &args);
     }
@@ -1622,14 +1662,7 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
     let flat_target = if flat { args.output_dir.clone() } else { None };
 
     // Build FetchConfig from CLI args.
-    let mut builder = match args.preset {
-        Some(Preset::Safetensors) => Filter::safetensors(),
-        Some(Preset::Gguf) => Filter::gguf(),
-        Some(Preset::Npz) => Filter::npz(),
-        Some(Preset::Pth) => Filter::pth(),
-        Some(Preset::ConfigOnly) => Filter::config_only(),
-        None => FetchConfig::builder(),
-    };
+    let mut builder = preset_builder(args.preset.as_ref());
 
     if let Some(ref preset) = args.preset {
         warn_redundant_filters(preset, &args.filter);
@@ -1637,6 +1670,9 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
 
     if let Some(rev) = args.revision.as_deref() {
         builder = builder.revision(rev);
+    }
+    if let Some(variant) = args.variant.as_deref() {
+        builder = builder.variant(variant);
     }
     // Without --token, the library resolves `HF_TOKEN` or the token file
     // itself, honouring `HF_HUB_DISABLE_IMPLICIT_TOKEN` (see `auth`).
@@ -1687,6 +1723,17 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
         source: e,
     })?;
 
+    // The download itself reports only progress, so what the preset leaves out
+    // is named here, before it starts.
+    if matches!(args.preset, Some(Preset::Safetensors)) {
+        let detailed = rt.block_on(hf_fetch_model::download_plan_detailed(
+            // BORROW: explicit .as_str() instead of Deref coercion
+            repo_id.as_str(),
+            &config,
+        ))?;
+        print_plan_notes(&detailed);
+    }
+
     let start = Instant::now();
 
     if flat {
@@ -1703,6 +1750,7 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
         if let Err(e) = write_download_snapshot(
             repo_id_for_snapshot.as_str(), // BORROW: explicit .as_str()
             args.preset.as_ref(),
+            args.variant.as_deref(), // BORROW: explicit .as_deref()
             &args.filter,
             &args.exclude,
             args.revision.as_deref(), // BORROW: explicit .as_deref()
@@ -1742,6 +1790,7 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
         if let Err(e) = write_download_snapshot(
             repo_id_for_snapshot.as_str(), // BORROW: explicit .as_str()
             args.preset.as_ref(),
+            args.variant.as_deref(), // BORROW: explicit .as_deref()
             &args.filter,
             &args.exclude,
             args.revision.as_deref(), // BORROW: explicit .as_deref()
@@ -1759,13 +1808,40 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
     Ok(())
 }
 
+/// The library's builder for `preset`, or a plain one.
+fn preset_builder(preset: Option<&Preset>) -> FetchConfigBuilder {
+    match preset {
+        Some(Preset::Safetensors) => Filter::safetensors(),
+        Some(Preset::Gguf) => Filter::gguf(),
+        Some(Preset::Npz) => Filter::npz(),
+        Some(Preset::Pth) => Filter::pth(),
+        Some(Preset::ConfigOnly) => Filter::config_only(),
+        None => FetchConfig::builder(),
+    }
+}
+
+/// Names, on stderr, the `.safetensors` files the preset leaves out, and how
+/// to get them all.
+fn print_plan_notes(detailed: &DetailedPlan) {
+    print_left_out(
+        None,
+        &detailed.left_out,
+        detailed.pipeline_unread.as_deref(),
+        &detailed.variant_missing,
+    );
+    if !detailed.left_out.is_empty() {
+        eprintln!("Hint: add --filter \"*.safetensors\" to include every file");
+    }
+}
+
 /// Writes the per-repo `.hf-fm-snapshot.json` sidecar capturing the active
-/// `--preset` / `--filter` / `--exclude` arguments for later consumption by
+/// `--preset` / `--variant` / `--filter` / `--exclude` arguments for later consumption by
 /// `hf-fm status`. Best-effort — propagates errors so the caller can decide
 /// whether to warn (current callers warn but do not abort).
 fn write_download_snapshot(
     repo_id: &str,
     preset: Option<&Preset>,
+    variant: Option<&str>,
     filter: &[String],
     exclude: &[String],
     revision: Option<&str>,
@@ -1780,20 +1856,13 @@ fn write_download_snapshot(
         filter: filter.to_vec(),
         exclude: exclude.to_vec(),
     };
-    cache::write_snapshot(&repo_dir, &snapshot)
+    cache::write_snapshot_with_variant(&repo_dir, &snapshot, variant)
 }
 
 /// Displays a download plan without downloading anything.
 fn run_dry_run(repo_id: &str, args: &DownloadArgs) -> Result<(), FetchError> {
     // Build FetchConfig from CLI args (same builder logic, minus on_progress).
-    let mut builder = match args.preset {
-        Some(Preset::Safetensors) => Filter::safetensors(),
-        Some(Preset::Gguf) => Filter::gguf(),
-        Some(Preset::Npz) => Filter::npz(),
-        Some(Preset::Pth) => Filter::pth(),
-        Some(Preset::ConfigOnly) => Filter::config_only(),
-        None => FetchConfig::builder(),
-    };
+    let mut builder = preset_builder(args.preset.as_ref());
 
     if let Some(ref preset) = args.preset {
         warn_redundant_filters(preset, &args.filter);
@@ -1801,6 +1870,9 @@ fn run_dry_run(repo_id: &str, args: &DownloadArgs) -> Result<(), FetchError> {
 
     if let Some(rev) = args.revision.as_deref() {
         builder = builder.revision(rev);
+    }
+    if let Some(variant) = args.variant.as_deref() {
+        builder = builder.variant(variant);
     }
     // Without --token, the library resolves `HF_TOKEN` or the token file
     // itself, honouring `HF_HUB_DISABLE_IMPLICIT_TOKEN` (see `auth`).
@@ -1827,7 +1899,9 @@ fn run_dry_run(repo_id: &str, args: &DownloadArgs) -> Result<(), FetchError> {
         source: e,
     })?;
 
-    let plan = rt.block_on(hf_fetch_model::download_plan(repo_id, &config))?;
+    let detailed = rt.block_on(hf_fetch_model::download_plan_detailed(repo_id, &config))?;
+    print_plan_notes(&detailed);
+    let plan = detailed.plan;
 
     // Display header.
     println!("  Repo:     {}", plan.repo_id);
@@ -5247,30 +5321,130 @@ const fn pluralize<'a>(n: usize, singular: &'a str, plural: &'a str) -> &'a str 
     if n == 1 { singular } else { plural }
 }
 
-/// Names, on stderr, the `.safetensors` files a repo-level read left out
-/// because the repo's `model.safetensors.index.json` does not name them.
+/// Says, on stderr, which `.safetensors` files a repo-level read left out and
+/// why, one note per reason, and whether a `model_index.json` went unread.
 ///
-/// Prints nothing when `left_out` is empty; see [`left_out_note`] for the
-/// wording. The note goes to stderr so that stdout stays pure `JSON` under
+/// Prints nothing when every file was read; see [`left_out_note`] for the
+/// wording. The notes go to stderr so that stdout stays pure `JSON` under
 /// `--json`.
-fn print_left_out_note(repo_id: Option<&str>, left_out: &[inspect::LeftOutFile]) {
-    let files: Vec<(&str, Option<u64>)> = left_out
-        .iter()
-        // BORROW: explicit .as_str() instead of Deref coercion
-        .map(|f| (f.filename.as_str(), f.size))
-        .collect();
-    if let Some(note) = left_out_note(repo_id, &files) {
+fn print_selection_notes<T>(repo_id: Option<&str>, read: &inspect::RepoSafetensors<T>) {
+    print_left_out(
+        repo_id,
+        &read.left_out,
+        // BORROW: explicit .as_deref() for Option<String> → Option<&str>
+        read.pipeline_unread.as_deref(),
+        &read.variant_missing,
+    );
+}
+
+/// The body of [`print_selection_notes`], shared with [`print_plan_notes`].
+fn print_left_out(
+    repo_id: Option<&str>,
+    left_out: &[inspect::LeftOutFile],
+    pipeline_unread: Option<&str>,
+    variant_missing: &[String],
+) {
+    for note in left_out_notes(repo_id, left_out) {
+        eprintln!("{note}");
+    }
+    if let Some(why) = pipeline_unread {
+        eprintln!("{}", pipeline_unread_note(repo_id, why));
+    }
+    if let Some(note) = variant_missing_note(repo_id, variant_missing) {
         eprintln!("{note}");
     }
 }
 
-/// The note [`print_left_out_note`] prints for `files`, given as
-/// `(filename, size)`, or `None` when there are none.
+/// The notes for `left_out`, one per reason, in the order of
+/// [`inspect::LeftOutReason`]'s variants.
+fn left_out_notes(repo_id: Option<&str>, left_out: &[inspect::LeftOutFile]) -> Vec<String> {
+    let mut by_reason: BTreeMap<inspect::LeftOutReason, Vec<(&str, Option<u64>)>> = BTreeMap::new();
+    for file in left_out {
+        by_reason
+            .entry(file.reason)
+            .or_default()
+            // BORROW: explicit .as_str() instead of Deref coercion
+            .push((file.filename.as_str(), file.size));
+    }
+    by_reason
+        .into_iter()
+        .filter_map(|(reason, files)| left_out_note(repo_id, left_out_phrase(reason), &files))
+        .collect()
+}
+
+/// How a note describes the files left out for `reason`.
+const fn left_out_phrase(reason: inspect::LeftOutReason) -> &'static str {
+    match reason {
+        inspect::LeftOutReason::NotInIndex => "not named by the shard index",
+        inspect::LeftOutReason::Variant => "holding another variant of the weights",
+        inspect::LeftOutReason::NotInPipeline => "not read by the pipeline in model_index.json",
+        inspect::LeftOutReason::SecondCopy => "holding a second copy of the weights",
+        // EXPLICIT: `#[non_exhaustive]`; a later reason still gets a true phrase
+        _ => "not read by the model's loader",
+    }
+}
+
+/// The note naming the folders that lack the variant asked for, or `None`
+/// when every folder has it; `.` is worded as the repository root.
+fn variant_missing_note(repo_id: Option<&str>, folders: &[String]) -> Option<String> {
+    if folders.is_empty() {
+        return None;
+    }
+    let scope = repo_id.map_or_else(String::new, |r| format!(" of {r}"));
+    let names: Vec<&str> = folders
+        .iter()
+        // BORROW: explicit .as_str() instead of Deref coercion
+        .map(|f| if f == "." { "the root" } else { f.as_str() })
+        .collect();
+    Some(format!(
+        "Note: no file of this variant in {}{scope}; the weights there are used as they are",
+        names.join(", ")
+    ))
+}
+
+/// The library configuration for a repo-level read of `.safetensors`.
+///
+/// # Errors
+///
+/// Returns [`FetchError::InvalidPattern`] if the builder fails (it sets no
+/// pattern, so it should not).
+fn repo_read_config(
+    revision: Option<&str>,
+    token: Option<&str>,
+    variant: Option<&str>,
+) -> Result<FetchConfig, FetchError> {
+    let mut builder = FetchConfig::builder();
+    if let Some(revision) = revision {
+        builder = builder.revision(revision);
+    }
+    if let Some(token) = token {
+        builder = builder.token(token);
+    }
+    if let Some(variant) = variant {
+        builder = builder.variant(variant);
+    }
+    builder.build()
+}
+
+/// The note for a `model_index.json` that could not be read.
+fn pipeline_unread_note(repo_id: Option<&str>, why: &str) -> String {
+    let scope = repo_id.map_or_else(String::new, |r| format!(" of {r}"));
+    format!(
+        "Note: model_index.json{scope} could not be read ({why}), so files outside the pipeline may be included"
+    )
+}
+
+/// The note for `files`, given as `(filename, size)`, that were left out for
+/// the same reason, which `phrase` states; `None` when there are none.
 ///
 /// `repo_id` is given when the command reads more than one repo (`diff`), so
 /// the note says which one. At most [`LEFT_OUT_NAMES_SHOWN`] names are
 /// listed, after the files' total size when every size is known.
-fn left_out_note(repo_id: Option<&str>, files: &[(&str, Option<u64>)]) -> Option<String> {
+fn left_out_note(
+    repo_id: Option<&str>,
+    phrase: &str,
+    files: &[(&str, Option<u64>)],
+) -> Option<String> {
     if files.is_empty() {
         return None;
     }
@@ -5290,7 +5464,7 @@ fn left_out_note(repo_id: Option<&str>, files: &[(&str, Option<u64>)]) -> Option
         format!(" and {more} more")
     };
     Some(format!(
-        "Left out {n} {}{total} not named by model.safetensors.index.json{scope}: {}{tail}",
+        "Left out {n} {}{total} {phrase}{scope}: {}{tail}",
         pluralize(n, "file", "files"),
         names.join(", ")
     ))
@@ -8189,53 +8363,153 @@ fn confirm_prompt(message: &str) -> bool {
     std::io::stdin().read_line(&mut input).is_ok() && input.trim().eq_ignore_ascii_case("y")
 }
 
-/// Collects all tensors from a repo into a name-keyed map.
+/// The folder of a repo file, or `""` for a file at the root.
+fn folder_of(filename: &str) -> &str {
+    filename.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// The folders of a repo that share a tensor name with another folder.
 ///
-/// Inspects the repo's `.safetensors` files (cached or remote) and flattens
-/// tensors across shards into a single `HashMap`. When the repo has a
-/// `model.safetensors.index.json`, only the shards it names are read, and
-/// the files it leaves out are named on stderr.
+/// The components of a pipeline are separate models, so two of them may use
+/// the same names: both text encoders of `SDXL` have a
+/// `text_model.final_layer_norm.weight`. Keyed by name alone, one of the two
+/// would silently replace the other.
+fn folders_sharing_names(files: &[(String, inspect::SafetensorsHeaderInfo)]) -> BTreeSet<String> {
+    let mut first_folder: HashMap<&str, &str> = HashMap::new();
+    let mut shared = BTreeSet::new();
+    // EXPLICIT: each name is compared with the first folder seen so far
+    for (filename, info) in files {
+        let folder = folder_of(filename);
+        for t in &info.tensors {
+            // BORROW: explicit .as_str() instead of Deref coercion
+            let first = *first_folder.entry(t.name.as_str()).or_insert(folder);
+            if first != folder {
+                // BORROW: explicit .to_owned() for &str → owned String
+                shared.insert(first.to_owned());
+                shared.insert(folder.to_owned());
+            }
+        }
+    }
+    shared
+}
+
+/// The files of a repo that share a tensor name with another file of the
+/// same folder.
+fn files_sharing_names(files: &[(String, inspect::SafetensorsHeaderInfo)]) -> BTreeSet<String> {
+    let mut first_file: HashMap<(&str, &str), &str> = HashMap::new();
+    let mut shared = BTreeSet::new();
+    // EXPLICIT: each name is compared with the first file seen so far
+    for (filename, info) in files {
+        for t in &info.tensors {
+            let first = *first_file
+                // BORROW: explicit .as_str() instead of Deref coercion
+                .entry((folder_of(filename), t.name.as_str()))
+                .or_insert(filename.as_str());
+            if first != filename.as_str() {
+                // BORROW: explicit .to_owned()/.clone() for the owned set
+                shared.insert(first.to_owned());
+                shared.insert(filename.clone());
+            }
+        }
+    }
+    shared
+}
+
+/// A tensor name with `place` (a folder or a file) in front, as in
+/// `text_encoder/text_model.final_layer_norm.weight`; the root adds nothing.
+fn placed_name(place: &str, name: &str) -> String {
+    if place.is_empty() {
+        // BORROW: explicit .to_owned() for &str → owned String
+        name.to_owned()
+    } else {
+        format!("{place}/{name}")
+    }
+}
+
+/// Keys the tensors of one side of a `diff` by name, with the folder in
+/// front for the folders in `qualified`.
+///
+/// Two files of one folder may still share a name. File names do not match
+/// from one repo to another, so the last file wins and a note says so.
+fn tensors_by_name(
+    repo_id: &str,
+    files: Vec<(String, inspect::SafetensorsHeaderInfo)>,
+    qualified: &BTreeSet<String>,
+) -> HashMap<String, inspect::TensorInfo> {
+    let mut tensors = HashMap::new();
+    let mut replaced = 0usize;
+    // EXPLICIT: counts the insertions that replace an earlier tensor
+    for (filename, info) in files {
+        let folder = folder_of(&filename);
+        let place = if qualified.contains(folder) {
+            folder
+        } else {
+            ""
+        };
+        for t in info.tensors {
+            // BORROW: explicit .as_str() instead of Deref coercion
+            let key = placed_name(place, t.name.as_str());
+            if tensors.insert(key, t).is_some() {
+                replaced += 1;
+            }
+        }
+    }
+    if replaced > 0 {
+        eprintln!(
+            "Note: {repo_id} has {replaced} {} named like one in an earlier file of the same \
+             folder; only the last copy is compared",
+            pluralize(replaced, "tensor", "tensors")
+        );
+    }
+    tensors
+}
+
+/// One side of a `diff`, as [`collect_repo_tensors`] read it.
+struct RepoHeaders {
+    /// The header of each file read, by filename.
+    files: Vec<(String, inspect::SafetensorsHeaderInfo)>,
+    /// The `.safetensors` files left out.
+    left_out: Vec<inspect::LeftOutFile>,
+}
+
+/// Reads the tensor headers of one side of a `diff`, file by file.
+///
+/// Only the `.safetensors` files a loader would read are read (from the cache
+/// or the Hub), and the others are named on stderr.
 fn collect_repo_tensors(
     repo_id: &str,
     revision: Option<&str>,
+    variant: Option<&str>,
     token: Option<&str>,
     cached: bool,
-) -> Result<HashMap<String, inspect::TensorInfo>, FetchError> {
-    let results: Vec<(String, inspect::SafetensorsHeaderInfo)> = if cached {
-        let detailed = inspect::inspect_repo_safetensors_cached_detailed(repo_id, revision)?;
-        print_left_out_note(Some(repo_id), &detailed.left_out);
-        detailed.shards
+) -> Result<RepoHeaders, FetchError> {
+    let config = repo_read_config(revision, token, variant)?;
+    if cached {
+        let detailed =
+            inspect::inspect_repo_safetensors_cached_detailed_with_config(repo_id, &config)?;
+        print_selection_notes(Some(repo_id), &detailed);
+        Ok(RepoHeaders {
+            files: detailed.shards,
+            left_out: detailed.left_out,
+        })
     } else {
-        // BORROW: explicit String::from for Option<&str> → Option<String>
-        let token = token.map(String::from);
-
         let rt = tokio::runtime::Runtime::new().map_err(|e| FetchError::Io {
             path: PathBuf::from("<runtime>"),
             source: e,
         })?;
-        // BORROW: explicit .as_deref() for Option<String> → Option<&str>
-        let remote_results = rt.block_on(inspect::inspect_repo_safetensors_detailed(
-            repo_id,
-            token.as_deref(),
-            revision,
-        ))?;
-        print_left_out_note(Some(repo_id), &remote_results.left_out);
-        remote_results
-            .shards
-            .into_iter()
-            .map(|(name, info, _source)| (name, info))
-            .collect()
-    };
-
-    let mut tensors = HashMap::new();
-    for (_filename, info) in results {
-        for t in info.tensors {
-            // BORROW: explicit .clone() for owned String key
-            tensors.insert(t.name.clone(), t);
-        }
+        let remote_results = rt.block_on(
+            inspect::inspect_repo_safetensors_detailed_with_config(repo_id, &config),
+        )?;
+        print_selection_notes(Some(repo_id), &remote_results);
+        Ok(RepoHeaders {
+            files: remote_results
+                .shards
+                .into_iter()
+                .map(|(name, info, _source)| (name, info))
+                .collect(),
+            left_out: remote_results.left_out,
+        })
     }
-
-    Ok(tensors)
 }
 
 /// Compares tensor layouts between two model repositories.
@@ -8252,6 +8526,8 @@ fn run_diff(
     repo_b: &str,
     revision_a: Option<&str>,
     revision_b: Option<&str>,
+    variant_a: Option<&str>,
+    variant_b: Option<&str>,
     token: Option<&str>,
     cached: bool,
     filter: Option<&str>,
@@ -8261,10 +8537,17 @@ fn run_diff(
     limit: Option<usize>,
     json: bool,
 ) -> Result<(), FetchError> {
-    let tensors_a = collect_repo_tensors(repo_a, revision_a, token, cached)
+    let side_a = collect_repo_tensors(repo_a, revision_a, variant_a, token, cached)
         .map_err(|e| enrich_gated_content_error(e, repo_a, token))?;
-    let tensors_b = collect_repo_tensors(repo_b, revision_b, token, cached)
+    let side_b = collect_repo_tensors(repo_b, revision_b, variant_b, token, cached)
         .map_err(|e| enrich_gated_content_error(e, repo_b, token))?;
+
+    // A folder qualified on one side is qualified on both, or the same
+    // tensor would have two names.
+    let mut qualified = folders_sharing_names(&side_a.files);
+    qualified.extend(folders_sharing_names(&side_b.files));
+    let tensors_a = tensors_by_name(repo_a, side_a.files, &qualified);
+    let tensors_b = tensors_by_name(repo_b, side_b.files, &qualified);
 
     // Text mode only: report every empty repo up front with a friendly hint
     // — checking both sides, not just A, so fixing repo A doesn't just
@@ -8337,8 +8620,22 @@ fn run_diff(
     // JSON output mode.
     if json {
         return print_diff_json(
-            repo_a, repo_b, &tensors_a, &tensors_b, &only_a, &only_b, &differ, &matching, filter,
-            dtypes, collapse, limit,
+            repo_a,
+            repo_b,
+            &tensors_a,
+            &tensors_b,
+            &only_a,
+            &only_b,
+            &differ,
+            &matching,
+            filter,
+            dtypes,
+            collapse,
+            limit,
+            DiffLeftOut {
+                a: side_a.left_out,
+                b: side_b.left_out,
+            },
         );
     }
 
@@ -8545,6 +8842,15 @@ struct DiffTruncation {
     differ: TruncationInfo,
 }
 
+/// The `.safetensors` files left out of each side, with sizes and reasons.
+#[derive(serde::Serialize)]
+struct DiffLeftOut {
+    /// Files of model A left out.
+    a: Vec<inspect::LeftOutFile>,
+    /// Files of model B left out.
+    b: Vec<inspect::LeftOutFile>,
+}
+
 /// Serializable diff result for `--json` output.
 #[derive(serde::Serialize)]
 struct DiffResult {
@@ -8560,6 +8866,8 @@ struct DiffResult {
     differ: Vec<DiffTensorEntry>,
     /// Number of tensors that match exactly.
     matching_count: usize,
+    /// Files left out of each side's read.
+    left_out: DiffLeftOut,
     /// Filter pattern applied, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     filter: Option<String>,
@@ -8592,6 +8900,7 @@ fn print_diff_json(
     dtypes: bool,
     collapse: bool,
     limit: Option<usize>,
+    left_out: DiffLeftOut,
 ) -> Result<(), FetchError> {
     let make_entry = |name: &str,
                       a: Option<&inspect::TensorInfo>,
@@ -8677,6 +8986,7 @@ fn print_diff_json(
             .map(|n| make_entry(n, tensors_a.get(*n), tensors_b.get(*n)))
             .collect(),
         matching_count: matching.len(),
+        left_out,
         filter: filter.map(str::to_owned),
         dtype_histograms,
         collapsed,
@@ -9578,6 +9888,7 @@ fn run_diff_config(
 fn run_inspect(
     repo_id: &str,
     filename: Option<&str>,
+    variant: Option<&str>,
     revision: Option<&str>,
     token: Option<&str>,
     cached: bool,
@@ -9643,7 +9954,7 @@ fn run_inspect(
             .map_err(|e| enrich_gated_content_error(e, repo_id, token))
         }
         None => run_inspect_repo(
-            repo_id, revision, token, cached, json, filter, dtypes, group_by, limit, tree,
+            repo_id, revision, variant, token, cached, json, filter, dtypes, group_by, limit, tree,
             check_gpu, context,
         )
         .map_err(|e| enrich_gated_content_error(e, repo_id, token)),
@@ -10720,6 +11031,9 @@ struct TreeJsonOutput<'a> {
     total_tensors: usize,
     total_params: u64,
     tree: Vec<TreeJsonNode<'a>>,
+    /// Files left out of the read, with sizes and reasons; repo-level reads only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_out: Option<&'a [inspect::LeftOutFile]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gpu_check: Option<serde_json::Value>,
 }
@@ -10770,6 +11084,7 @@ fn print_tree_json(
     tensors: &[inspect::TensorInfo],
     total_tensor_count: usize,
     total_params: u64,
+    left_out: Option<&[inspect::LeftOutFile]>,
     gpu_check: Option<serde_json::Value>,
 ) -> Result<(), FetchError> {
     let forest = collapse_ranges(build_tree(tensors));
@@ -10779,6 +11094,7 @@ fn print_tree_json(
         total_tensors: total_tensor_count,
         total_params,
         tree: tree_to_json(&forest),
+        left_out,
         gpu_check,
     };
     let serialized = serde_json::to_string_pretty(&output)
@@ -11188,6 +11504,7 @@ fn run_inspect_single(
             &info.tensors,
             total_tensor_count,
             total_params,
+            None,
             gpu_check_value,
         );
     }
@@ -11198,6 +11515,7 @@ fn run_inspect_single(
             &info.tensors,
             total_tensor_count,
             total_params,
+            None,
             gpu_check_value,
         );
     }
@@ -11208,7 +11526,7 @@ fn run_inspect_single(
     {
         let matcher = compile_group_by_pattern(pattern)?;
         let rollup = compute_group_by_rollup(&info.tensors, &matcher);
-        return print_group_by_summary_json(pattern, &rollup, gpu_check_value);
+        return print_group_by_summary_json(pattern, &rollup, None, gpu_check_value);
     }
 
     if json {
@@ -11584,6 +11902,7 @@ fn compute_kv_inputs(
 fn run_inspect_repo(
     repo_id: &str,
     revision: Option<&str>,
+    variant: Option<&str>,
     token: Option<&str>,
     cached: bool,
     json: bool,
@@ -11609,7 +11928,9 @@ fn run_inspect_repo(
     // `print_multi_file_json`, which emits real per-tensor JSON. (v0.10.6
     // Symptom 2: `--json` was previously ignored on this path for sharded
     // repos, silently printing the human rollup instead.)
-    let use_shard_fast_path = !needs_aggregation && !json;
+    // The root index names the plain weights, so `--variant` bypasses it too.
+    let use_shard_fast_path = !needs_aggregation && !json && variant.is_none();
+    let config = repo_read_config(revision, token, variant)?;
 
     // KV bundle for `--context` (None when not requested, so no I/O on the
     // non-aggregation fast paths). Computed once and shared by both the cached
@@ -11619,6 +11940,7 @@ fn run_inspect_repo(
     if cached {
         // Cache-only: try shard index first, then walk snapshot.
         if use_shard_fast_path
+            && !is_cached_file(repo_id, revision, "model_index.json")
             && let Some(index) = inspect::fetch_shard_index_cached(repo_id, revision)?
         {
             print_shard_index_summary(repo_id, &index, filter);
@@ -11626,8 +11948,9 @@ fn run_inspect_repo(
             return Ok(());
         }
 
-        let detailed = inspect::inspect_repo_safetensors_cached_detailed(repo_id, revision)?;
-        print_left_out_note(None, &detailed.left_out);
+        let detailed =
+            inspect::inspect_repo_safetensors_cached_detailed_with_config(repo_id, &config)?;
+        print_selection_notes(None, &detailed);
         let results = detailed.shards;
         if results.is_empty() {
             println!("No cached .safetensors files found for {repo_id}.");
@@ -11639,6 +11962,7 @@ fn run_inspect_repo(
             run_inspect_repo_aggregated(
                 repo_id,
                 &results,
+                &detailed.left_out,
                 json,
                 filter,
                 dtypes,
@@ -11680,20 +12004,20 @@ fn run_inspect_repo(
             revision,
         ))?;
 
-        if let Some(index) = shard_index {
+        // BORROW: explicit .as_deref() for Option<String> → Option<&str>
+        if let Some(index) = shard_index
+            && !rt.block_on(has_model_index(repo_id, revision, token.as_deref()))
+        {
             print_shard_index_summary(repo_id, &index, filter);
             print_adapter_config_if_present(repo_id, revision, token.as_deref(), false, json);
             return Ok(());
         }
     }
 
-    // BORROW: explicit .as_deref() for Option<String> → Option<&str>
-    let detailed = rt.block_on(inspect::inspect_repo_safetensors_detailed(
-        repo_id,
-        token.as_deref(),
-        revision,
+    let detailed = rt.block_on(inspect::inspect_repo_safetensors_detailed_with_config(
+        repo_id, &config,
     ))?;
-    print_left_out_note(None, &detailed.left_out);
+    print_selection_notes(None, &detailed);
     let results = detailed.shards;
 
     if results.is_empty() {
@@ -11717,6 +12041,7 @@ fn run_inspect_repo(
         run_inspect_repo_aggregated(
             repo_id,
             &mapped,
+            &detailed.left_out,
             json,
             filter,
             dtypes,
@@ -11742,6 +12067,34 @@ fn run_inspect_repo(
     Ok(())
 }
 
+/// Whether `filename` is in the local cache for this revision.
+fn is_cached_file(repo_id: &str, revision: Option<&str>, filename: &str) -> bool {
+    inspect::resolve_cached_path(repo_id, revision.unwrap_or("main"), filename).is_some()
+}
+
+/// Whether a repo with a root shard index has a `model_index.json` too: that
+/// index names one component's shards, not the whole pipeline (the
+/// `nvidia/Cosmos3` repos).
+///
+/// When the shard index came from the cache, the cache answers, so a cached
+/// repo is still summarised without a request. A listing that fails answers
+/// no, for the index is already in hand.
+async fn has_model_index(repo_id: &str, revision: Option<&str>, token: Option<&str>) -> bool {
+    const NAME: &str = "model_index.json";
+    if is_cached_file(repo_id, revision, NAME) {
+        return true;
+    }
+    if is_cached_file(repo_id, revision, "model.safetensors.index.json") {
+        return false;
+    }
+    let Ok(client) = hf_fetch_model::build_client(token) else {
+        return false;
+    };
+    repo::list_repo_files_with_metadata(repo_id, token, revision, &client)
+        .await
+        .is_ok_and(|files| files.iter().any(|f| f.filename == NAME))
+}
+
 /// Flattens tensors across every shard of a sharded repo and dispatches to
 /// the existing `--dtypes` / `--tree` / per-tensor renderers.
 ///
@@ -11761,6 +12114,7 @@ fn run_inspect_repo(
 fn run_inspect_repo_aggregated(
     repo_id: &str,
     results: &[(String, inspect::SafetensorsHeaderInfo)],
+    left_out: &[inspect::LeftOutFile],
     json: bool,
     filter: Option<&str>,
     dtypes: bool,
@@ -11823,7 +12177,25 @@ fn run_inspect_repo_aggregated(
 
     // BORROW: explicit .clone() to materialize owned TensorInfo for
     // renderers that take `&[TensorInfo]` rather than `&[&TensorInfo]`.
-    let tensors_owned: Vec<inspect::TensorInfo> = flat.iter().map(|(_, t)| (*t).clone()).collect();
+    let mut tensors_owned: Vec<inspect::TensorInfo> =
+        flat.iter().map(|(_, t)| (*t).clone()).collect();
+
+    // A tree holds one tensor per name, so names used twice get the place
+    // they come from in front; otherwise one would replace the other.
+    if tree {
+        let folders = folders_sharing_names(results);
+        let files = files_sharing_names(results);
+        for ((file, _), t) in flat.iter().zip(&mut tensors_owned) {
+            let folder = folder_of(file);
+            if files.contains(*file) {
+                // BORROW: explicit .as_str() instead of Deref coercion
+                t.name = placed_name(file, t.name.as_str());
+            } else if folders.contains(folder) {
+                // BORROW: explicit .as_str() instead of Deref coercion
+                t.name = placed_name(folder, t.name.as_str());
+            }
+        }
+    }
 
     let gpu_result = gpu_inputs
         .as_ref()
@@ -11846,6 +12218,7 @@ fn run_inspect_repo_aggregated(
             &tensors_owned,
             total_tensor_count,
             total_params,
+            Some(left_out),
             gpu_check_value,
         );
     }
@@ -11856,6 +12229,7 @@ fn run_inspect_repo_aggregated(
             &tensors_owned,
             total_tensor_count,
             total_params,
+            Some(left_out),
             gpu_check_value,
         );
     }
@@ -11866,7 +12240,7 @@ fn run_inspect_repo_aggregated(
     {
         let matcher = compile_group_by_pattern(pattern)?;
         let rollup = compute_group_by_rollup(&tensors_owned, &matcher);
-        return print_group_by_summary_json(pattern, &rollup, gpu_check_value);
+        return print_group_by_summary_json(pattern, &rollup, Some(left_out), gpu_check_value);
     }
 
     // Plain `--json` at the repo level on the aggregation path (forced by
@@ -11877,7 +12251,7 @@ fn run_inspect_repo_aggregated(
     // it, `run_inspect_repo` takes the non-aggregation path and returns
     // the historical array.
     if json {
-        return print_multi_file_json_with_gpu_check(results, filter, gpu_check_value);
+        return print_multi_file_json_with_gpu_check(results, filter, left_out, gpu_check_value);
     }
 
     // `--check-gpu` alone (or with `--filter`, no `--tree` / `--dtypes` /
@@ -12091,6 +12465,9 @@ struct DtypeSummaryJson<'a> {
     dtypes: Vec<DtypeGroup<'a>>,
     total_tensors: usize,
     total_params: u64,
+    /// Files left out of the read, with sizes and reasons; repo-level reads only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_out: Option<&'a [inspect::LeftOutFile]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gpu_check: Option<serde_json::Value>,
 }
@@ -12127,6 +12504,7 @@ fn print_dtype_summary_json(
     tensors: &[inspect::TensorInfo],
     total_tensor_count: usize,
     total_params: u64,
+    left_out: Option<&[inspect::LeftOutFile]>,
     gpu_check: Option<serde_json::Value>,
 ) -> Result<(), FetchError> {
     let rows = compute_dtype_groups(tensors);
@@ -12142,6 +12520,7 @@ fn print_dtype_summary_json(
             .collect(),
         total_tensors: total_tensor_count,
         total_params,
+        left_out,
         gpu_check,
     };
     let serialized = serde_json::to_string_pretty(&output)
@@ -12411,6 +12790,9 @@ struct GroupByJson<'a> {
     layer_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     per_layer_bytes: Option<u64>,
+    /// Files left out of the read, with sizes and reasons; repo-level reads only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_out: Option<&'a [inspect::LeftOutFile]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gpu_check: Option<serde_json::Value>,
 }
@@ -12419,6 +12801,7 @@ struct GroupByJson<'a> {
 fn print_group_by_summary_json(
     pattern: &str,
     rollup: &GroupByRollup,
+    left_out: Option<&[inspect::LeftOutFile]>,
     gpu_check: Option<serde_json::Value>,
 ) -> Result<(), FetchError> {
     let output = GroupByJson {
@@ -12438,6 +12821,7 @@ fn print_group_by_summary_json(
         total_bytes: rollup.total_bytes,
         layer_count: rollup.layer_count,
         per_layer_bytes: rollup.per_layer_bytes,
+        left_out,
         gpu_check,
     };
     let serialized = serde_json::to_string_pretty(&output)
@@ -12600,6 +12984,7 @@ fn print_multi_file_json(
 /// ```jsonc
 /// {
 ///   "files": [["filename", { /* SafetensorsHeaderInfo */ }], ...],
+///   "left_out": [{ "filename": "...", "size": 1, "reason": "variant" }, ...],
 ///   "gpu_check": { /* see gpu_check::gpu_check_json */ }  // omitted when --check-gpu absent
 /// }
 /// ```
@@ -12611,6 +12996,7 @@ fn print_multi_file_json(
 fn print_multi_file_json_with_gpu_check(
     results: &[(String, inspect::SafetensorsHeaderInfo)],
     filter: Option<&str>,
+    left_out: &[inspect::LeftOutFile],
     gpu_check: Option<serde_json::Value>,
 ) -> Result<(), FetchError> {
     let files_payload: Vec<(String, inspect::SafetensorsHeaderInfo)> = if let Some(pattern) = filter
@@ -12650,6 +13036,12 @@ fn print_multi_file_json_with_gpu_check(
     top.insert(
         "files".to_owned(),
         serde_json::to_value(&files_payload)
+            .map_err(|e| FetchError::Http(format!("failed to serialize JSON: {e}")))?,
+    );
+    top.insert(
+        // BORROW: explicit .to_owned() for &str → owned String key
+        "left_out".to_owned(),
+        serde_json::to_value(left_out)
             .map_err(|e| FetchError::Http(format!("failed to serialize JSON: {e}")))?,
     );
     if let Some(gc) = gpu_check {
@@ -12791,6 +13183,60 @@ fn print_multi_file_summary(
     }
 }
 
+/// The download `status` compares the cache with: the `--preset` given, or
+/// the one the sidecar recorded; `None` when there is neither.
+///
+/// The sidecar's `--variant`, `--filter` and `--exclude` belong to the
+/// download that wrote it, so they count only when its preset is the one used.
+/// `with_variant` is `false` to ignore the recorded variant.
+///
+/// # Errors
+///
+/// Returns [`FetchError::Io`] or [`FetchError::InvalidArgument`] if the
+/// sidecar cannot be read or parsed.
+/// Returns [`FetchError::InvalidPattern`] if a recorded pattern is invalid.
+fn status_config(
+    repo_dir: &Path,
+    revision: Option<&str>,
+    token: Option<&str>,
+    preset: Option<&Preset>,
+    with_variant: bool,
+) -> Result<Option<FetchConfig>, FetchError> {
+    let sidecar = cache::read_snapshot(repo_dir)?;
+    let recorded = sidecar
+        .as_ref()
+        // BORROW: explicit .as_deref() for Option<String> → Option<&str>
+        .and_then(|s| s.preset.as_deref());
+    let Some(name) = preset.map(preset_name).or(recorded) else {
+        return Ok(None);
+    };
+    // A preset this version does not know says nothing about the files.
+    let Ok(known) = <Preset as clap::ValueEnum>::from_str(name, false) else {
+        return Ok(None);
+    };
+    let mut builder = preset_builder(Some(&known));
+    if recorded == Some(name)
+        && let Some(sidecar) = &sidecar
+    {
+        for pattern in &sidecar.filter {
+            builder = builder.filter(pattern);
+        }
+        for pattern in &sidecar.exclude {
+            builder = builder.exclude(pattern);
+        }
+        if with_variant && let Some(variant) = cache::read_snapshot_variant(repo_dir)? {
+            builder = builder.variant(&variant);
+        }
+    }
+    if let Some(revision) = revision {
+        builder = builder.revision(revision);
+    }
+    if let Some(token) = token {
+        builder = builder.token(token);
+    }
+    builder.build().map(Some)
+}
+
 #[allow(clippy::too_many_lines)]
 fn run_status(
     repo_id: &str,
@@ -12807,7 +13253,6 @@ fn run_status(
         source: e,
     })?;
 
-    // Resolve the effective preset: CLI override → sidecar → none.
     // The sidecar lookup needs the repo cache dir; reuse the same helper
     // `cache::repo_status` uses internally so paths stay in lockstep.
     let cache_root = cache::hf_cache_dir()?;
@@ -12817,22 +13262,35 @@ fn run_status(
     if cache::relocated_target_missing(&repo_dir) {
         return Err(unreadable_repo_error(repo_id, &repo_dir));
     }
-    let sidecar = cache::read_snapshot(&repo_dir)?;
-    let effective_preset_name: Option<String> = match preset {
-        Some(p) => Some(preset_name(p).to_owned()), // BORROW: explicit .to_owned()
-        None => sidecar.and_then(|s| s.preset),
-    };
-    let preset_glob_list: Option<&'static [&'static str]> = effective_preset_name
-        .as_deref() // BORROW: explicit .as_deref() for Option<String> → Option<&str>
-        .and_then(hf_fetch_model::config::preset_globs);
-
     // BORROW: explicit .as_deref() for Option<String> → Option<&str>
-    let status = rt.block_on(cache::repo_status(
-        repo_id,
-        token.as_deref(),
-        revision,
-        preset_glob_list,
-    ))?;
+    let config =
+        |with_variant| status_config(&repo_dir, revision, token.as_deref(), preset, with_variant);
+    let status = match config(true)? {
+        Some(recorded) => {
+            let status = rt.block_on(cache::repo_status_with_config(repo_id, &recorded));
+            // The variant comes from the download that wrote the sidecar, not
+            // from this command: its absence is news, not an error.
+            if let Err(FetchError::InvalidArgument(reason)) = &status
+                && recorded.variant().is_some()
+                && let Some(plain) = config(false)?
+            {
+                eprintln!(
+                    "Note: {reason}; the last download asked for it, so this compares \
+                     with the plain files instead"
+                );
+                rt.block_on(cache::repo_status_with_config(repo_id, &plain))?
+            } else {
+                status?
+            }
+        }
+        // BORROW: explicit .as_deref() for Option<String> → Option<&str>
+        None => rt.block_on(cache::repo_status(
+            repo_id,
+            token.as_deref(),
+            revision,
+            None,
+        ))?,
+    };
 
     if json {
         return print_status_json(&status, revision.unwrap_or("main"));
@@ -13144,30 +13602,14 @@ fn run_list_files(
     }
 
     // Build glob filters from preset + explicit patterns.
-    let mut include_patterns: Vec<String> = match preset {
-        Some(&Preset::Safetensors) => vec![
-            "*.safetensors".to_owned(),
-            "*.json".to_owned(),
-            "*.txt".to_owned(),
-        ],
-        Some(&Preset::Gguf) => vec!["*.gguf".to_owned(), "*.json".to_owned(), "*.txt".to_owned()],
-        Some(&Preset::Npz) => vec![
-            "*.npz".to_owned(),
-            "*.npy".to_owned(),
-            "config.yaml".to_owned(),
-            "*.json".to_owned(),
-            "*.txt".to_owned(),
-        ],
-        Some(&Preset::Pth) => vec![
-            "pytorch_model*.bin".to_owned(),
-            "*.json".to_owned(),
-            "*.txt".to_owned(),
-        ],
-        Some(&Preset::ConfigOnly) => {
-            vec!["*.json".to_owned(), "*.txt".to_owned(), "*.md".to_owned()]
-        }
-        None => Vec::new(),
-    };
+    let mut include_patterns: Vec<String> = preset
+        .map(preset_name)
+        .and_then(hf_fetch_model::config::preset_globs)
+        .unwrap_or_default()
+        .iter()
+        // BORROW: explicit .to_owned() for &str → owned String
+        .map(|glob| (*glob).to_owned())
+        .collect();
     for p in filter_patterns {
         // BORROW: explicit .clone() for owned String
         include_patterns.push(p.clone());
@@ -13193,12 +13635,41 @@ fn run_list_files(
         &client,
     ))?;
 
+    // List what the preset downloads, so ask the plan what it leaves out.
+    let left_out = if matches!(preset, Some(Preset::Safetensors)) {
+        let mut builder = preset_builder(preset);
+        for pattern in filter_patterns {
+            builder = builder.filter(pattern);
+        }
+        for pattern in exclude_patterns {
+            builder = builder.exclude(pattern);
+        }
+        if let Some(revision) = revision {
+            builder = builder.revision(revision);
+        }
+        if let Some(token) = token {
+            builder = builder.token(token);
+        }
+        let detailed = rt.block_on(hf_fetch_model::download_plan_detailed(
+            repo_id,
+            &builder.build()?,
+        ))?;
+        print_plan_notes(&detailed);
+        Some(detailed.left_out)
+    } else {
+        None
+    };
+
     // Apply glob filters.
     let filtered: Vec<_> = files
         .into_iter()
         .filter(|f| {
             // BORROW: explicit .as_str() instead of Deref coercion
             file_matches(f.filename.as_str(), include.as_ref(), exclude.as_ref())
+                && !left_out
+                    .iter()
+                    .flatten()
+                    .any(|out| out.filename == f.filename)
         })
         .collect();
 
@@ -13241,7 +13712,13 @@ fn run_list_files(
     // JSON output mode: serialize the filtered list (and cache state, when
     // requested) instead of printing the human table.
     if json {
-        return print_list_files_json(repo_id, &filtered, &cache_marks, show_cached);
+        return print_list_files_json(
+            repo_id,
+            &filtered,
+            left_out.as_deref(),
+            &cache_marks,
+            show_cached,
+        );
     }
 
     // Compute file-name column width from the actual data.
@@ -13370,11 +13847,15 @@ struct ListFileEntry {
 
 /// Serializable result for `list-files --json`.
 #[derive(serde::Serialize)]
-struct ListFilesResult {
+struct ListFilesResult<'a> {
     /// Repository identifier.
     repo_id: String,
     /// Per-file entries (after `--filter` / `--exclude` / `--preset`).
     files: Vec<ListFileEntry>,
+    /// Files `--preset safetensors` leaves out, with sizes and reasons;
+    /// present only with that preset. Not counted in the totals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_out: Option<&'a [inspect::LeftOutFile]>,
     /// Total bytes across all listed files (equals the sum of `files[].size`).
     total_bytes: u64,
     /// Number of files listed.
@@ -13400,6 +13881,7 @@ struct ListFilesResult {
 fn print_list_files_json(
     repo_id: &str,
     files: &[repo::RepoFile],
+    left_out: Option<&[inspect::LeftOutFile]>,
     cache_marks: &[FileCacheState],
     show_cached: bool,
 ) -> Result<(), FetchError> {
@@ -13452,6 +13934,7 @@ fn print_list_files_json(
         repo_id: repo_id.to_owned(),
         file_count: entries.len(),
         files: entries,
+        left_out,
         total_bytes,
         cached_count: if show_cached {
             Some(cached_count)
@@ -13727,9 +14210,12 @@ fn flatten_single_file(cache_path: &Path, target_dir: &Path) -> Result<PathBuf, 
 }
 
 /// Warns when `--filter` globs are redundant with the active `--preset`.
+///
+/// `*.safetensors` is not, with the preset of that name: it brings back the
+/// files the preset leaves out.
 fn warn_redundant_filters(preset: &Preset, filters: &[String]) {
     let (preset_globs, preset_name): (&[&str], &str) = match preset {
-        Preset::Safetensors => (&["*.safetensors", "*.json", "*.txt"], "safetensors"),
+        Preset::Safetensors => (&["*.json", "*.txt"], "safetensors"),
         Preset::Gguf => (&["*.gguf", "*.json", "*.txt"], "gguf"),
         Preset::Npz => {
             let globs: &[&str] = &["*.npz", "*.npy", "config.yaml", "*.json", "*.txt"];
@@ -16549,15 +17035,21 @@ More content.
     }
     #[test]
     fn left_out_note_is_empty_without_files() {
-        assert_eq!(left_out_note(None, &[]), None);
+        assert_eq!(left_out_note(None, "extra", &[]), None);
+        assert_eq!(left_out_notes(None, &[]), Vec::<String>::new());
     }
 
     #[test]
     fn left_out_note_names_one_file_with_its_size() {
         assert_eq!(
-            left_out_note(None, &[("original/model.safetensors", Some(2048))]).as_deref(),
+            left_out_note(
+                None,
+                "not named by the shard index",
+                &[("original/model.safetensors", Some(2048))]
+            )
+            .as_deref(),
             Some(
-                "Left out 1 file (2.0 KiB) not named by model.safetensors.index.json: \
+                "Left out 1 file (2.0 KiB) not named by the shard index: \
                  original/model.safetensors"
             )
         );
@@ -16573,9 +17065,9 @@ More content.
             ("original/e.safetensors", Some(5)),
         ];
         assert_eq!(
-            left_out_note(Some("org/model"), &files).as_deref(),
+            left_out_note(Some("org/model"), "not named by the shard index", &files).as_deref(),
             Some(
-                "Left out 5 files (15 B) not named by model.safetensors.index.json in org/model: \
+                "Left out 5 files (15 B) not named by the shard index in org/model: \
                  original/a.safetensors, original/b.safetensors, original/c.safetensors \
                  and 2 more"
             )
@@ -16586,10 +17078,49 @@ More content.
     fn left_out_note_drops_the_total_when_a_size_is_unknown() {
         let files = [("a.safetensors", Some(1)), ("b.safetensors", None)];
         assert_eq!(
-            left_out_note(None, &files).as_deref(),
-            Some(
-                "Left out 2 files not named by model.safetensors.index.json: a.safetensors, b.safetensors"
-            )
+            left_out_note(None, "not named by the shard index", &files).as_deref(),
+            Some("Left out 2 files not named by the shard index: a.safetensors, b.safetensors")
         );
+    }
+
+    #[test]
+    fn status_compares_with_the_download_the_sidecar_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = |preset| status_config(dir.path(), Some("v1"), None, preset, true).unwrap();
+        assert!(config(None).is_none(), "no preset anywhere");
+        assert!(config(Some(&Preset::Gguf)).is_some());
+
+        let snapshot = |preset: &str| cache::Snapshot {
+            version: cache::SNAPSHOT_VERSION,
+            revision: "main".to_owned(),
+            preset: Some(preset.to_owned()),
+            filter: vec!["*.md".to_owned()],
+            exclude: Vec::new(),
+        };
+        cache::write_snapshot_with_variant(dir.path(), &snapshot("safetensors"), Some("fp16"))
+            .unwrap();
+        for preset in [None, Some(&Preset::Safetensors)] {
+            let config = config(preset).unwrap();
+            assert_eq!(config.variant(), Some("fp16"));
+            assert_eq!(config.revision(), Some("v1"));
+        }
+        let other = config(Some(&Preset::Gguf)).unwrap();
+        assert_eq!(other.variant(), None, "recorded for another preset");
+        let plain = status_config(dir.path(), None, None, None, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plain.variant(), None, "asked to ignore it");
+
+        cache::write_snapshot(dir.path(), &snapshot("from-the-future")).unwrap();
+        assert!(config(None).is_none(), "an unknown preset says nothing");
+    }
+
+    #[test]
+    fn preset_names_read_back_as_the_same_preset() {
+        for preset in <Preset as clap::ValueEnum>::value_variants() {
+            let name = preset_name(preset);
+            let back = <Preset as clap::ValueEnum>::from_str(name, false).unwrap();
+            assert_eq!(preset_name(&back), name);
+        }
     }
 }

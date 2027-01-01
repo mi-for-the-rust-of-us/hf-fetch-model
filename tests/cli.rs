@@ -3372,9 +3372,9 @@ fn diff_cached_collapse_json_is_additive() {
     ]));
     assert!(success, "diff --collapse --json should succeed: {stderr}");
     for note in [
-        "Left out 1 file (12.82 GiB) not named by model.safetensors.index.json \
+        "Left out 1 file (12.82 GiB) not named by the shard index \
          in openai/gpt-oss-20b: original/model.safetensors\n",
-        "Left out 7 files (60.77 GiB) not named by model.safetensors.index.json \
+        "Left out 7 files (60.77 GiB) not named by the shard index \
          in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, \
          original/model--00002-of-00007.safetensors, \
          original/model--00003-of-00007.safetensors and 4 more\n",
@@ -3517,7 +3517,7 @@ fn inspect_cached_repo_reads_only_the_indexed_shards() {
     let dir = temp_hf_home();
     let original = stage_twin_copy_repo(dir.path());
     let note = format!(
-        "Left out 1 file ({original} B) not named by model.safetensors.index.json: \
+        "Left out 1 file ({original} B) not named by the shard index: \
          original/model.safetensors\n"
     );
 
@@ -3570,10 +3570,337 @@ fn diff_cached_repo_reads_only_the_indexed_shards() {
         "each side counts the three indexed tensors, got:\n{stdout}"
     );
     let note = format!(
-        "Left out 1 file ({original} B) not named by model.safetensors.index.json \
+        "Left out 1 file ({original} B) not named by the shard index \
          in test-org/twin-copy: original/model.safetensors\n"
     );
     assert_eq!(stderr, format!("{note}{note}"), "one note per side");
+}
+
+/// Stages `test-org/pipe` in `hf_home`: a `diffusers` pipeline with one
+/// component, its fp16 twin and a root single-file checkpoint. Returns the
+/// snapshot directory.
+fn stage_pipeline_repo(hf_home: &std::path::Path) -> std::path::PathBuf {
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+    let repo = hf_home.join("hub").join("models--test-org--pipe");
+    std::fs::create_dir_all(repo.join("refs")).expect("create refs dir");
+    std::fs::write(repo.join("refs").join("main"), COMMIT).expect("write ref");
+    let snapshot = repo.join("snapshots").join(COMMIT);
+    std::fs::create_dir_all(snapshot.join("unet")).expect("create snapshot dir");
+    let put = |path: std::path::PathBuf, bytes: &[u8]| {
+        std::fs::write(path, bytes).expect("write file");
+    };
+    put(
+        snapshot.join("model_index.json"),
+        br#"{"_class_name":"P","unet":["diffusers","UNet2DConditionModel"]}"#,
+    );
+    put(
+        snapshot.join("all_in_one.safetensors"),
+        &safetensors_named("single"),
+    );
+    let unet = snapshot.join("unet");
+    put(
+        unet.join("diffusion_pytorch_model.safetensors"),
+        &safetensors_named("plain"),
+    );
+    put(
+        unet.join("diffusion_pytorch_model.fp16.safetensors"),
+        &safetensors_named("half"),
+    );
+    snapshot
+}
+
+#[test]
+fn inspect_cached_reads_a_pipeline_that_has_a_root_index_whole() {
+    // The `nvidia/Cosmos3` layout: the root index names the transformer's
+    // shard, and `vae/` is a component beside it.
+    let dir = temp_hf_home();
+    let snapshot = stage_pipeline_repo(dir.path());
+    std::fs::write(
+        snapshot.join("model_index.json"),
+        br#"{"_class_name":"P","transformer":["diffusers","T"],"unet":["diffusers","U"]}"#,
+    )
+    .expect("write pipeline index");
+    std::fs::write(
+        snapshot.join("model-00001-of-00001.safetensors"),
+        safetensors_named("root"),
+    )
+    .expect("write root shard");
+    std::fs::write(
+        snapshot.join("model.safetensors.index.json"),
+        br#"{"weight_map":{"root":"model-00001-of-00001.safetensors"}}"#,
+    )
+    .expect("write root index");
+    let (stdout, stderr, success) =
+        run(hf_fm()
+            .env("HF_HOME", dir.path())
+            .args(["inspect", "test-org/pipe", "--cached"]));
+    assert!(success, "inspect should succeed: {stderr}");
+    assert!(
+        stdout.contains("unet/diffusion_pytorch_model.safetensors")
+            && stdout.contains("model-00001-of-00001.safetensors"),
+        "both components should be read, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn inspect_cached_pipeline_names_each_reason() {
+    let dir = temp_hf_home();
+    let snapshot = stage_pipeline_repo(dir.path());
+    let inspect = || {
+        run(hf_fm().env("HF_HOME", dir.path()).args([
+            "inspect",
+            "test-org/pipe",
+            "--cached",
+            "--dtypes",
+        ]))
+    };
+    let (stdout, stderr, success) = inspect();
+    assert!(success, "inspect should succeed: {stderr}");
+    assert!(
+        stdout.contains("aggregated across 1 shard") && stdout.contains("1 tensor"),
+        "only the plain component is read, got:\n{stdout}"
+    );
+    let size = safetensors_named("half").len();
+    let single = safetensors_named("single").len();
+    assert_eq!(
+        stderr,
+        format!(
+            "Left out 1 file ({size} B) holding another variant of the weights: \
+             unet/diffusion_pytorch_model.fp16.safetensors\n\
+             Left out 1 file ({single} B) not read by the pipeline in model_index.json: \
+             all_in_one.safetensors\n"
+        )
+    );
+
+    std::fs::write(snapshot.join("model_index.json"), "{").expect("break the index");
+    let (_stdout, stderr, success) = inspect();
+    assert!(
+        success,
+        "a malformed model_index.json is not fatal: {stderr}"
+    );
+    assert!(
+        stderr.contains("Note: model_index.json could not be read"),
+        "and it is said, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn inspect_and_diff_read_the_variant_asked_for() {
+    let dir = temp_hf_home();
+    stage_pipeline_repo(dir.path());
+    let hf = |args: &[&str]| run(hf_fm().env("HF_HOME", dir.path()).args(args));
+
+    let (stdout, stderr, success) = hf(&[
+        "inspect",
+        "test-org/pipe",
+        "--cached",
+        "--variant",
+        "fp16",
+        "--json",
+    ]);
+    assert!(success, "inspect --variant should succeed: {stderr}");
+    let names: Vec<String> = parse_json(&stdout)
+        .as_array()
+        .expect("an array of files")
+        .iter()
+        .map(|f| f[0].as_str().expect("a file name").to_owned())
+        .collect();
+    assert_eq!(names, ["unet/diffusion_pytorch_model.fp16.safetensors"]);
+
+    let (_stdout, stderr, success) =
+        hf(&["inspect", "test-org/pipe", "--cached", "--variant", "fp8"]);
+    assert!(!success, "an unknown variant is refused");
+    assert!(
+        stderr.contains("variant \"fp8\" not found (the repository has fp16)"),
+        "got:\n{stderr}"
+    );
+
+    // The same repo twice: its plain weights against its fp16 ones.
+    let (stdout, stderr, success) = hf(&[
+        "diff",
+        "test-org/pipe",
+        "test-org/pipe",
+        "--cached",
+        "--variant-b",
+        "fp16",
+        "--json",
+    ]);
+    assert!(success, "diff --variant-b should succeed: {stderr}");
+    let diff = parse_json(&stdout);
+    assert_eq!(
+        diff.pointer("/only_a/0/name")
+            .and_then(serde_json::Value::as_str),
+        Some("plain")
+    );
+    assert_eq!(
+        diff.pointer("/only_b/0/name")
+            .and_then(serde_json::Value::as_str),
+        Some("half")
+    );
+}
+
+/// Stages a cached pipeline whose two text encoders use the same tensor
+/// name, as `SDXL`'s do, beside a `unet` with its own.
+fn stage_two_encoder_repo(hf_home: &std::path::Path, repo: &str) -> std::path::PathBuf {
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+    let repo = hf_home
+        .join("hub")
+        .join(format!("models--test-org--{repo}"));
+    std::fs::create_dir_all(repo.join("refs")).expect("create refs dir");
+    std::fs::write(repo.join("refs").join("main"), COMMIT).expect("write ref");
+    let snapshot = repo.join("snapshots").join(COMMIT);
+    for (folder, file, tensor) in [
+        ("text_encoder", "model.safetensors", "norm.weight"),
+        ("text_encoder_2", "model.safetensors", "norm.weight"),
+        ("unet", "diffusion_pytorch_model.safetensors", "conv.weight"),
+    ] {
+        std::fs::create_dir_all(snapshot.join(folder)).expect("create component dir");
+        std::fs::write(snapshot.join(folder).join(file), safetensors_named(tensor))
+            .expect("write weights");
+    }
+    std::fs::write(
+        snapshot.join("model_index.json"),
+        br#"{"_class_name":"P","text_encoder":["t","A"],"text_encoder_2":["t","B"],"unet":["d","U"]}"#,
+    )
+    .expect("write model index");
+    snapshot
+}
+
+#[test]
+fn components_sharing_a_tensor_name_are_all_counted() {
+    let dir = temp_hf_home();
+    stage_two_encoder_repo(dir.path(), "two");
+    let other = stage_two_encoder_repo(dir.path(), "one");
+    std::fs::remove_dir_all(other.join("text_encoder_2")).expect("drop the second encoder");
+    let hf = |args: &[&str]| run(hf_fm().env("HF_HOME", dir.path()).args(args));
+
+    let (stdout, stderr, success) = hf(&["inspect", "test-org/two", "--cached", "--tree"]);
+    assert!(success, "inspect --tree should succeed: {stderr}");
+    for expected in [
+        "text_encoder/norm.weight",
+        "text_encoder_2/norm.weight",
+        " conv.weight",
+        "3 tensors",
+    ] {
+        assert!(stdout.contains(expected), "no {expected:?} in:\n{stdout}");
+    }
+
+    // Names qualified because of `two` are qualified in `one` as well, so
+    // the encoder they both have still matches.
+    let (stdout, stderr, success) = hf(&["diff", "test-org/two", "test-org/one", "--cached"]);
+    assert!(success, "diff should succeed: {stderr}");
+    assert!(
+        stdout
+            .contains("A: 3 tensors | B: 2 tensors | only-A: 1 | only-B: 0 | differ: 0 | match: 2")
+            && stdout.contains("text_encoder_2/norm.weight"),
+        "got:\n{stdout}"
+    );
+}
+
+#[test]
+fn files_of_one_folder_sharing_a_tensor_name_are_reported() {
+    let dir = temp_hf_home();
+    let snapshot = stage_two_encoder_repo(dir.path(), "two");
+    std::fs::remove_file(snapshot.join("model_index.json")).expect("make it a plain repo");
+    for file in ["a.safetensors", "b.safetensors"] {
+        std::fs::write(snapshot.join(file), safetensors_named("lora.weight"))
+            .expect("write adapter");
+    }
+    let hf = |args: &[&str]| run(hf_fm().env("HF_HOME", dir.path()).args(args));
+
+    let (stdout, _stderr, success) = hf(&["inspect", "test-org/two", "--cached", "--tree"]);
+    assert!(success);
+    assert!(
+        stdout.contains("a.safetensors/lora.weight")
+            && stdout.contains("b.safetensors/lora.weight")
+            && stdout.contains("5 tensors"),
+        "got:\n{stdout}"
+    );
+
+    let (stdout, stderr, success) = hf(&["diff", "test-org/two", "test-org/two", "--cached"]);
+    assert!(success);
+    assert!(stdout.contains("match: 4"), "got:\n{stdout}");
+    assert!(
+        stderr.contains("test-org/two has 1 tensor named like one in an earlier file"),
+        "got:\n{stderr}"
+    );
+}
+
+#[test]
+fn json_objects_report_what_was_left_out() {
+    let dir = temp_hf_home();
+    stage_pipeline_repo(dir.path());
+    let json = |args: &[&str]| {
+        let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args(args));
+        assert!(success, "{args:?} should succeed: {stderr}");
+        parse_json(&stdout)
+    };
+    let size = safetensors_named("half").len();
+    let expected = serde_json::json!([
+        {"filename": "all_in_one.safetensors", "size": safetensors_named("single").len(),
+         "reason": "not_in_pipeline"},
+        {"filename": "unet/diffusion_pytorch_model.fp16.safetensors", "size": size,
+         "reason": "variant"},
+    ]);
+    for view in [&["--dtypes"][..], &["--tree"], &["--group-by", "unet"]] {
+        let mut args = vec!["inspect", "test-org/pipe", "--cached", "--json"];
+        args.extend_from_slice(view);
+        assert_eq!(json(&args).get("left_out"), Some(&expected), "{view:?}");
+    }
+    let diff = json(&[
+        "diff",
+        "test-org/pipe",
+        "test-org/pipe",
+        "--cached",
+        "--json",
+    ]);
+    for side in ["/left_out/a", "/left_out/b"] {
+        assert_eq!(diff.pointer(side), Some(&expected), "{side}");
+    }
+    // The per-file array keeps its shape, and one file has nothing to leave out.
+    assert!(json(&["inspect", "test-org/pipe", "--cached", "--json"]).is_array());
+    let file = "unet/diffusion_pytorch_model.safetensors";
+    let one = json(&[
+        "inspect",
+        "test-org/pipe",
+        file,
+        "--cached",
+        "--dtypes",
+        "--json",
+    ]);
+    assert_eq!(one.get("left_out"), None);
+}
+
+#[test]
+fn download_variant_needs_the_safetensors_preset() {
+    for args in [
+        &["org/model", "--variant", "fp16", "--dry-run"][..],
+        &[
+            "org/model",
+            "--variant",
+            "fp16",
+            "--preset",
+            "gguf",
+            "--dry-run",
+        ],
+    ] {
+        let (_stdout, stderr, success) = run(hf_fm().args(args));
+        assert!(!success, "{args:?} should be refused");
+        assert!(stderr.contains("--preset"), "got:\n{stderr}");
+    }
+}
+
+#[test]
+fn inspect_variant_conflicts_with_a_file_name() {
+    let (_stdout, stderr, success) = run(hf_fm().args([
+        "inspect",
+        "test-org/pipe",
+        "model.safetensors",
+        "--variant",
+        "fp16",
+    ]));
+    assert!(!success, "a file name already says which file to read");
+    assert!(stderr.contains("cannot be used with"), "got:\n{stderr}");
 }
 
 #[test]

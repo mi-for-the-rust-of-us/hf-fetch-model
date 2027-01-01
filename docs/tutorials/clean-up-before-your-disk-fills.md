@@ -2,9 +2,9 @@
 
 *See what the HuggingFace cache holds, decide what to keep, and reclaim the rest — with a dry-run before anything is deleted.*
 
-*~3,390 words · about 14 min read*
+*~3,400 words · about 14 min read*
 
-<!-- Last updated: 2026-12-07, hf-fm v0.14.0 -->
+<!-- Last updated: 2027-01-01, hf-fm v0.14.4 -->
 
 <!--
 STYLE CONVENTIONS for editing this tutorial — keep growth consistent.
@@ -68,6 +68,14 @@ STYLE CONVENTIONS for editing this tutorial — keep growth consistent.
    read `not cached` where v0.13.1 printed `no LFS hash` (0 skipped, 26 not
    cached, where the old block said 3 skipped, 23 not cached); trimmed after
    its third row, keeping the last.
+
+   v0.14.4 (2027-01-01) replaces one row of each v0.12.5 / v0.12.6 du
+   listing with `…`, and adds the two-repo du that took over what the text
+   said about that row: a throwaway cache (its own HF_HOME) holding
+   cornell-movie-review-data/rotten_tomatoes, fetched with huggingface_hub,
+   and EleutherAI/pythia-410m, fetched with `--preset safetensors` and
+   killed after 9 seconds. Captured from a --release build of the branch,
+   without its Cache: line.
 3. Safety: every destructive command appears with --dry-run, or with its
    confirmation prompt visible and answered `n`. Never paste an output
    that shows an actual deletion the reader did not see previewed first.
@@ -128,7 +136,7 @@ Cache: C:\Users\Eric JACOPIN\.cache\huggingface\hub
     1                159.05 GiB           -  mntss/clt-gemma-2-2b-2.5M                                   53
     2                 78.92 GiB   38.30 GiB  bluelightai/clt-qwen3-1.7b-base-20k                         88
     3                 46.09 GiB   22.42 GiB  bluelightai/clt-qwen3-0.6b-base-20k                         88
-    4                 34.54 GiB           -  datasets/TheQweaker/rented_boxes                          1952  ●
+…
     5                 32.39 GiB   15.60 GiB  bluelightai-dev/clt-Qwen3-0.6B-Base-16k-test                87
 …
    71                     607 B           -  EleutherAI/pythia-70m                                        1
@@ -173,7 +181,22 @@ That preview says: every model untouched for six months, removed in one stroke, 
 
 ## Seeing: the `du` family
 
-`du` is one command with progressive flags. The `#` column is not decoration: every index it prints is accepted wherever a repo ID is (`du 15`, `cache delete 15`, `cache verify 15`), so you never type `models--microsoft--Phi-3.5-mini-instruct` or even `microsoft/Phi-3.5-mini-instruct` by hand. A `●` after a row's file count flags a repo with an interrupted download, and a `● = partial downloads` line under the total explains it; row 4 above carries one, a dataset whose download never finished, and the next section interrupts a model download on purpose. Since v0.12.5 `du` lists datasets and Spaces too, so its total is the cache's: row 4 is `datasets/TheQweaker/rented_boxes`, 34.54 GiB that the listing used to leave out, addressed behind the Hub's `datasets/` prefix (`du 4` works as well). The `DUP` column is explained below. While a repo carries the marker, its size includes the in-flight shards at the full size each one is preallocated to, which on Windows is what they occupy on disk, but its file count leaves them out until they finish. `status`, below, is what shows their true progress.
+`du` is one command with progressive flags. The `#` column is not decoration: every index it prints is accepted wherever a repo ID is (`du 15`, `cache delete 15`, `cache verify 15`), so you never type `models--microsoft--Phi-3.5-mini-instruct` or even `microsoft/Phi-3.5-mini-instruct` by hand. The `DUP` column is explained below.
+
+A `●` after a row's file count flags a repo with an interrupted download, and since v0.12.5 `du` lists datasets and Spaces too, so its total is the cache's. A small cache shows both: one dataset, and a model download stopped partway.
+
+```
+    #        SIZE       DUP  REPO                                               FILES
+    1  873.21 MiB  2.02 MiB  EleutherAI/pythia-410m                                 4  ●
+    2   870.0 KiB         -  datasets/cornell-movie-review-data/rotten_tomatoes     5
+  ───────────────────────────────────────────────────────────────────────────────────
+  874.06 MiB  total (2 repos, 9 files)
+  2.02 MiB of 874.06 MiB are duplicated copies (1 repo)
+  Note: a duplicated copy is a snapshot file stored again beside its blob, which is how hf-hub writes on Windows. `du <repo>` shows each repo's share; `--verify-duplicates` hashes the copies to confirm them. `hf-fm cache dedupe` replaces them with hard links to their blobs, keeping every model.
+  ● = partial downloads
+```
+
+The dataset is addressed behind the Hub's `datasets/` prefix, and `du 2` works as well. While a repo carries the marker, its size includes the in-flight files at the full size each one is preallocated to, which on Windows is what they occupy on disk, but its file count leaves them out until they finish. Row 1 counts 869.15 MiB for a `model.safetensors` of which 256.14 MiB had arrived. `status`, below, is what shows that true progress; the next section interrupts a larger download on purpose.
 
 `--age` adds the question GC will ask — *when did I last touch this?*
 
@@ -186,7 +209,7 @@ hf-fm du --age
     1                159.05 GiB           -  mntss/clt-gemma-2-2b-2.5M                                   53  8 months ago   
     2                 78.92 GiB   38.30 GiB  bluelightai/clt-qwen3-1.7b-base-20k                         88  5 months ago   
     3                 46.09 GiB   22.42 GiB  bluelightai/clt-qwen3-0.6b-base-20k                         88  5 months ago   
-    4                 34.54 GiB           -  datasets/TheQweaker/rented_boxes                          1952  2 days ago       ●
+…
     5                 32.39 GiB   15.60 GiB  bluelightai-dev/clt-Qwen3-0.6B-Base-16k-test                87  5 months ago   
 …
 ```
@@ -383,7 +406,6 @@ That is exactly the 154.16 GiB the `DUP` footer named, and `C:` gained it, to wi
     #                      SIZE  REPO                                                     FILES
     1                159.05 GiB  mntss/clt-gemma-2-2b-2.5M                                   53
     2                 40.62 GiB  bluelightai/clt-qwen3-1.7b-base-20k                         88
-    3                 34.54 GiB  datasets/TheQweaker/rented_boxes                          1952  ●
 …
   ─────────────────────────────────────────────────────────────────────────────────────────────
   609.07 GiB  total (72 repos, 2839 files)

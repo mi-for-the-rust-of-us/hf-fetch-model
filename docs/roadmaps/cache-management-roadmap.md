@@ -1214,18 +1214,155 @@ So the servers already asked for the hybrid, and got it; what changes is that hf
 | Subfolder indexes | FLUX.1-schnell's `transformer/` and `text_encoder_2/` indexes | never reads them; today each names exactly its folder's shards, so nothing is doubled yet |
 | `--preset safetensors` | `openai/gpt-oss-20b`: the dry run plans 25.66 GiB, `original/model.safetensors` (12.82 GiB) included, where `transformers` fetches about 12.84 GiB | its `*.safetensors` glob matches every folder, as Python's `allow_patterns` does |
 
-**Proposal (to be planned and reviewed before any code).** Follow the loader:
+**Plan (2027-01-01, approved by the maintainer).** The cases in the table stand; checking them against the code and the Hub changed the following.
 
-- **(a) Variants.** In one folder, `X.<variant>.safetensors` beside `X.safetensors` (and the sharded form, with its `X.safetensors.index.<variant>.json`): read `X.safetensors`, leave the variant out and name it. A `--variant <name>` flag picks the variant instead, as `diffusers` does.
-- **(b) Pipelines.** A root `model_index.json` makes the repo a `diffusers` pipeline: read the component folders it names; root single-file checkpoints, and folders it does not name, are left out and named.
-- **(c) Subfolder indexes.** v0.14.3's root rule, applied in each folder that has its own `*.safetensors.index.json`.
-- **(d) `--preset safetensors`.** The same selection decides what is downloaded, and the dry run names what it leaves out; `--include "*.safetensors"` still downloads every file. This departs from Python's glob semantics on purpose, and is the one item that changes what lands on disk.
+#### What the check changed
 
-**Open questions for the plan.** Whether (d) is the preset's default or an opt-in; what `--variant` does when the variant is missing in some folders; whether `quants` and `search --show size` take the same selection; and how `--json` reports what was left out, since stderr notes are not machine-readable.
+Sources: `diffusers` main at `360dfa0a` and `transformers` main, read on 2027-01-01; file listings of 2,544 popular repos.
 
-**Process.** Run with the `plan-in-a-pr` skill, as v0.14.3 was not: plan mode, with each open question above put to the maintainer; the design doc as the first commit of a draft PR from a `plan/v0.14.4` branch (the v0.14.0 precedent); one commit per planned step; a fresh-eyes consistency pass as its own commit; preflight; the maintainer merges. (b) and (d) change what hf-fm reports and downloads for repos people use today, so their reasons should live in the repository, not only in a conversation.
+1. **Loading and downloading differ, even in `diffusers`.** It downloads SDXL's `vae_1_0/` (the weight name matches) but never loads it (not in `model_index.json`). Reports follow loading; the preset follows downloading.
+2. **The root-index rule is unsafe for downloads.** 89 of those repos have a root index plus other safetensors files. Many of the extras are real parts: Kimi-Audio's `whisper-large-v3/`, Ming-omni's `vae/` and `talker/`, Breeze-TTS-2's `audio_tokenizer/`, many `mtp.safetensors`. Roadmap item (d), as written, would have broken those downloads without an error.
+3. **Trap: `model.safetensors-00001-of-00002.safetensors`** (the Qwen 3.5 repos). A naive `X.<variant>` rule reads `safetensors` as a variant.
+4. **Flat pipelines.** `google/diffusiongemma-26B-A4B-it` and `google/ddpm-cifar10-32` have a `model_index.json` but keep a component at the root; `diffusers` loads a component from the root when its folder is missing.
+5. **A case the roadmap missed.** `mistralai/Voxtral-Mini-4B-Realtime-2602` has `consolidated.safetensors` beside a single `model.safetensors`, 8.25 GiB each, and no index.
+6. **Variants are not only `fp16`:** also `fp32` (Whisper, sharded beside a single file), `bf16`, `non_ema` (SD 1.5), and the older `X-00001-of-00002.fp16.safetensors` form (AuraFlow). 108 repos have a variant beside its plain file.
+7. **`model_index.json` can be unreadable** where the listing is public: gated repos (FLUX.1-schnell, SD 3.5) answer 401 without a token, and one repo's file is malformed JSON.
 
-**Status: proposed**, for release the weekend of 2027-01-02; the plan comes first, for review.
+#### Decisions
+
+- **A.** Leaving second copies out is the default of `--preset safetensors`, in the CLI and in `Filter::safetensors()`. `--filter "*.safetensors"` brings every file back.
+- **B.** `--variant <name>` behaves as in `diffusers`: a folder without the variant uses its plain file and is named; no folder with it is an error that lists the variants present.
+- **C.** `quants`, `status` and `list-files --preset safetensors` use the same selection. `search --show size` stays the repo's full size.
+- **D.** JSON outputs that are objects gain `left_out`. The plain `inspect --json` array is unchanged, and the docs say so.
+- **E.** In the `du` captures the private row becomes `…`; a small new capture from a throwaway cache covers what row 4 illustrated. The real cache is not read.
+
+#### Design
+
+##### One pure module, `src/select.rs` (`pub(crate)`)
+
+It takes a listing of `(name, size)` and returns what is kept and what is left out, each with a reason. No I/O, so every rule is tested offline. `split_by_index` and `is_complete_shard_set` move here from `src/inspect.rs`.
+
+**Weight names.** Only the loaders' own stems: `model` and `diffusion_pytorch_model`, plain (`S`, `S-NNNNN-of-NNNNN`) or variant (`S.V`, `S.V-NNNNN-of-NNNNN`, `S-NNNNN-of-NNNNN.V`). `V` is never `safetensors`. Other names, such as `tokenizer_head_v9.bf16.safetensors`, are never treated as variants.
+
+| Rule | Reports (`inspect`, `diff`, `quants`) | Preset (download, dry run, `status`, `list-files`) |
+|---|---|---|
+| Variant beside its plain file, same folder | left out | left out |
+| Pipeline (`model_index.json`) | components it names; standard names at the root only if a component has no folder | as `diffusers` downloads: standard weight names in any folder |
+| Root index (v0.14.3) | unchanged | **not used** (finding 2) |
+| A subfolder's own index | within that folder, only the shards it names | **not used** |
+| Second copy: root `consolidated*.safetensors`, or `original/` | left out | left out |
+
+- **A second copy needs both the name and the size:** its total is within 1% of the root weights'. Otherwise it is kept.
+- **Nothing is hidden by accident.** A variant with no plain file is kept. A component folder with no standard weight name is kept whole. If a rule would keep nothing, it does not apply.
+- **An unreadable `model_index.json`** (401, 403 or malformed) does not fail a command that works today: the repo is treated as having none, and a note says so. Network failures are still errors, except in `quants`, which keeps the whole listing as now.
+- **With `--filter`,** a file matching a filter the user added is always kept; `--exclude` still wins. `warn_redundant_filters` must stop calling `*.safetensors` redundant.
+
+##### Public API: additions only
+
+`DownloadPlan` and `Snapshot` are not `#[non_exhaustive]`, so they gain no field.
+
+```rust
+impl FetchConfigBuilder {
+    pub fn follow_loader(self, follow: bool) -> Self; // set by Filter::safetensors()
+    pub fn variant(self, name: &str) -> Self;
+}
+#[non_exhaustive] pub enum LeftOutReason { NotInIndex, Variant, NotInPipeline, SecondCopy }
+// LeftOutFile gains `reason`; RepoSafetensors gains `variant_missing: Vec<String>`
+#[non_exhaustive] pub struct DetailedPlan { pub plan: DownloadPlan, pub left_out: Vec<LeftOutFile>, pub variant_missing: Vec<String> }
+pub async fn download_plan_detailed(repo_id: &str, config: &FetchConfig) -> Result<DetailedPlan, FetchError>;
+pub fn inspect_repo_safetensors_cached_detailed_with_config(..) -> ..;     // takes the variant
+pub async fn cache::repo_status_with_config(..) -> ..;                     // left-out files are Excluded
+pub fn cache::write_snapshot_with_variant(..) -> ..;  pub fn cache::read_snapshot_variant(..) -> ..;
+```
+
+The sidecar records the variant as an extra JSON key, which older versions ignore, so `status` needs no flag to judge an fp16 download correctly.
+
+##### Files
+
+- **Code:** `src/select.rs` (new), `src/inspect.rs`, `src/discover.rs` (`drop_unindexed_safetensors`), `src/config.rs`, `src/plan.rs`, `src/download.rs` (`download_all_files_map`), `src/cache.rs` (`repo_status`), `src/lib.rs`, `src/bin/main.rs`.
+- **Tests:** the modules' own, `tests/cli.rs`, `tests/filter.rs`.
+- **Reused:** `left_out_note`, `fetch_json_cache_first`, `preset_globs`, and the test helpers `cache_file_at`, `safetensors_named`, `stage_twin_copy_repo`.
+
+#### Commits
+
+1. `docs(roadmap): plan v0.14.4`: this plan, in the roadmap section. Then the **probe** below, before any code.
+2. `chore(deps): refresh reqwest and aws-lc-rs`: 0.13.6 and 1.20.0. Read the lock diff for `windows-sys` drift; `tests/tls.rs` must still see `X25519MLKEM768` first.
+3. `fix(inspect): count each weight once in pipelines, variants and subfolders`: `src/select.rs`, used by `inspect`, `diff` and `quants`.
+4. `feat(inspect): --variant for inspect and diff`.
+5. `feat(download): --preset safetensors leaves second copies out`: with `--variant`, the dry run, the notes and the sidecar.
+6. `feat(status): judge a preset download by what it selected`: and `list-files --preset safetensors`.
+7. `feat(json): report left_out`.
+8. `docs: v0.14.4 selection rules`: README, `docs/cli-reference.md`, `docs/configuration.md`, `docs/FAQ.md`, `docs/upstream-differences.md`, crate docs, CHANGELOG.
+9. `docs: remove a private dataset name from the du captures`: README and four tutorial lines, the prose about row 4, and the capture log.
+10. `docs(security): post-quantum status against CNSA 2.0`: FAQ and `SECURITY.md`. Cites RFC 10024 and the nine-host measurement of 2027-01-01; says plainly that hf-fm is not CNSA 2.0 compliant, and why (ML-KEM-768 rather than 1024, classical server certificates, AES-128 accepted).
+11. Consistency pass by a fresh subagent, given the `diffusers` and `transformers` sources as the reference.
+12. `chore(release): bump version to v0.14.4`: CHANGELOG, README banner, version.
+
+A small commit then adds the PR number. Every commit passes the full pre-commit list in `CLAUDE.md`, with independent lanes run in parallel.
+
+**Stopping points:** after 3 (reports correct, downloads untouched), after 7 (feature complete), after 10. If the weekend is short, commits 1 to 3 plus 8 to 12, with 8 cut down to match, make a consistent smaller release.
+
+**Size:** 12 commits, the gates run before each.
+
+#### Risks
+
+1. **The preset leaves out something a model needs.** The whole plan rests on this, so the probe comes first. A throwaway script applies both columns of the table to the same 2,544 listings and must show no component folder left empty and no file left out of a download unless it is a variant, a second copy, or something `diffusers` would not fetch. Every download exclusion outside pipelines is read by hand. If it fails, the plan is revised. **Measured on 2027-01-01: it holds.** Over 376 pipelines (28 with an unreadable `model_index.json`) no component folder is left empty, by either column. Outside pipelines the preset leaves files out of 63 repos, all of them variants beside their plain file or second copies of matching size.
+2. **A changed default in a patch release.** Mitigated by naming every file left out, the `--filter` way back, and a CHANGELOG entry under Changed.
+3. **Size equality is not proof of a copy.** `webAI-Official/TwIL-8B` has a `verbose/` folder exactly as large as its root, and it may be a different model. Hence the name test as well.
+4. **`aws-lc-sys` is C code.** CI covers Ubuntu and Windows; the WSL mirror is run before the push.
+
+#### Verification
+
+**Offline tests.** One per row of the table and per safeguard, with the real file names above, the Qwen 3.5 trap included. Also "nothing changed" tests: a plain sharded repo, a single-file repo, a sentence-transformers repo with `2_Dense/`, and gpt-oss-20b's v0.14.3 figures.
+
+**Against the Hub, release build, headers and dry runs only:**
+
+| Repo | Command | Expected | Today |
+|---|---|---|---|
+| SDXL base 1.0 | `inspect` | 12.92 GiB | 32.82 GiB |
+| SDXL base 1.0 | `inspect --variant fp16` | 6.46 GiB | no such flag |
+| SDXL base 1.0 | preset dry run | 13.23 GiB of weights (`vae_1_0/` included, as `diffusers`) | 32.82 GiB |
+| gpt-oss-20b | preset dry run | about 12.84 GiB | 25.66 GiB |
+| whisper-large-v3 | `inspect` | 2.88 GiB | 8.63 GiB |
+| Voxtral-Mini-4B-Realtime | `inspect` | 8.25 GiB | 16.5 GiB |
+| Kimi-Audio-7B-Instruct | preset dry run | unchanged, `whisper-large-v3/` kept | same |
+
+FLUX.1-schnell is checked too: with a token that has access, 31.40 GiB; without one, the note and no failure.
+
+**One real download** in a throwaway `HF_HOME`: a small pipeline with fp16 twins, with and without `--variant fp16`. Then `status` shows no MISSING file. If Python with `diffusers` is available, its own file selection is compared with ours.
+
+**Consumers:** every example builds; `candle-mi` compiles against the branch from a separate worktree. It does not use the safetensors preset, so no change is expected there.
+
+#### Not in this change
+
+- `search --show size`, and the plain `inspect --json` array (decisions C and D).
+- `.bin`, `.pth` and GGUF selection.
+- `inspect --list` and `--pick`, and `list-files` without the preset: they list what is there.
+- TLS behaviour: no ML-KEM-1024 first, no forced AES-256, and the classical fallback stays, because `cdn-lfs.hf.co` needs it.
+
+**Process.** Run with the `plan-in-a-pr` skill, as v0.14.3 was not: this section is the first commit of a pull request from the `plan/v0.14.4` branch, with one commit per planned step and a fresh-eyes consistency pass as its own commit. The maintainer merges, tags and approves the publish job.
+
+#### As implemented
+
+The plan held, with these differences:
+
+- **One commit more: tensor names shared by two components.** `diff` and `inspect --tree` keyed tensors by name alone, so SDXL's two text encoders hid 196 of its 2,641 tensors. Folders that share names now put theirs in front. Found while checking commit 4, and fixed right after it.
+- **The documentation commits landed in the order 10, 9, 8.** `DetailedPlan` also carries `pipeline_unread`, the reason a `model_index.json` could not be read.
+- **The README's `list-files` and dry-run examples were not real output,** and now are.
+
+**The review** (commit 11, by a fresh subagent with the `diffusers` and `transformers` sources as the reference) found five defects, all fixed in that commit:
+
+1. **A `model_index.json` that is not a `diffusers` one still made the repo a pipeline,** so the preset left out real files: two LoRAs of `meituan-longcat/LongCat-Video`, and the decoder of `GensPI/Vidu-S3`. Eight of the sampled repos have such a file. A pipeline now needs a `_class_name` and at least one component. The probe missed this: it counted the files left out of pipelines as correct because `diffusers` would not fetch them, and never asked whether `diffusers` could load the repo at all.
+2. **Any word between the dots counted as a variant,** so a `model.mtp.safetensors` would have been left out. Only precisions and `EMA` names do now. No sampled repo had such a file.
+3. **A component folder with both weight names was counted twice in reports** (`Lightricks/LTX-2`'s `text_encoder/`). The component's library now says which one is read.
+4. **Plain `inspect` printed the root shard index of a pipeline as the whole repo** (`nvidia/Cosmos3-Edge`, without its `vae/`). Older than this release.
+5. **A variant recorded by a download made `status` fail** on a revision without it. It is now a note.
+
+Smaller findings were fixed too, in the help, the docs and the annotations, with three left as they are: the `pytorch_model` and `weights` prefixes, which `diffusers` accepts but no sampled pipeline uses for `.safetensors`; a single file beside its own shards, which is still downloaded in both forms, since the names do not say they match; and `transformers` trying `model.safetensors` before the index, which changes which copy a report reads, not the count. `status` and `list-files` with the preset, and the second listing a download requests for sizes, have no offline test of their own: they go through the same `choose_files` as the plan, which has, and were run against the Hub.
+
+**Against `diffusers` 0.44.0,** the preset's file selection was compared repo by repo: 89 plain pipelines and 57 variants, 146 of 146 identical, run again after the fixes. Repos `diffusers` refuses are not in the count. The Hub table above came out as expected. FLUX.1-schnell is gated: without a token (401), and with one whose account has not accepted the license (403), the dry run prints the note and does not fail. The pipeline rule was checked on its real file list with the `model_index.json` of the public copy `unsloth/FLUX.1-schnell`: 31.41 GiB, with `flux1-schnell.safetensors` and `ae.safetensors` (22.46 GiB) left out.
+
+**Status: implemented** on 2027-01-01 in [#44](https://github.com/mi-for-the-rust-of-us/hf-fetch-model/pull/44), for release the weekend of 2027-01-02.
 
 ---
 

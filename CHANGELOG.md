@@ -7,6 +7,102 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.4] — Each model downloaded and counted once
+
+### Added
+
+- **`inspect --variant <NAME>`, and `diff --variant-a` / `--variant-b`,** read
+  a precision variant of the weights, such as `fp16`. As in `diffusers`, a
+  folder without the variant keeps its plain file, which a note says, and a
+  repo with no such file is an error naming the variants it has. Giving
+  `diff` the same repo twice compares its plain weights with a variant. In
+  the library: `FetchConfigBuilder::variant`,
+  `RepoSafetensors::variant_missing`, and
+  `inspect::inspect_repo_safetensors_cached_detailed_with_config`.
+- **`--variant <NAME>` with `--preset safetensors`** downloads that precision
+  variant, such as `fp16`, under the same rules. The `.hf-fm-snapshot.json`
+  sidecar records it (`cache::write_snapshot_with_variant`,
+  `cache::read_snapshot_variant`); older versions ignore the extra key.
+- **`download_plan_detailed` returns a `DetailedPlan`:** the
+  `DownloadPlan`, the files left out with the reason for each, the folders
+  without the variant asked for, and why a `model_index.json` could not be
+  read. `FetchConfigBuilder::follow_loader` turns the selection on or off.
+- **`cache::repo_status_with_config`** compares the cache with what a
+  download under that config would fetch.
+- **`--json` reports `left_out`** (filename, size and reason) in every
+  output that is an object: `inspect <repo>` with `--dtypes`, `--tree`,
+  `--group-by` or `--check-gpu`, `diff` (one list per side), and
+  `list-files --preset safetensors`. Plain `inspect <repo> --json` is still
+  the bare array of files it has always been, so the notes stay on stderr
+  there.
+- **`LeftOutFile::reason` says why a file was left out** (`LeftOutReason`:
+  `NotInIndex`, `Variant`, `NotInPipeline`, `SecondCopy`), and
+  `RepoSafetensors::pipeline_unread` says when a `model_index.json` could
+  not be read.
+
+### Changed
+
+- **`--preset safetensors`, and `Filter::safetensors()` in the library, no
+  longer download the second copies they can recognise.** They leave out,
+  and the CLI names on stderr:
+  - another precision (`fp16`, `bf16`, `8bit`, `non_ema` and the like)
+    beside its plain file, or the plain file with `--variant`;
+  - in a `diffusers` pipeline, files without a standard weight name, such as
+    the single-file checkpoints at the root, which `diffusers` does not
+    download either;
+  - a root `consolidated*.safetensors`, or an `original/` folder, whose size
+    matches the root weights'.
+
+  SDXL base 1.0 is 13.24 GiB instead of 32.82, and gpt-oss-20b 12.84 instead
+  of 25.66. Nothing is left out for being absent from a shard index, since
+  many repos keep real parts of the model there. **To download every file as
+  before, add `--filter "*.safetensors"`** (in the library, that filter or
+  `.follow_loader(false)`): a file that matches a filter of your own is
+  always downloaded, and `--exclude` still wins. The other presets, and
+  downloads without a preset, are unchanged.
+- **`status` judges a preset download by what it selected.** A file
+  `--preset safetensors` left out is `excluded`, not `missing`, and after
+  `--variant fp16` the plain files are the excluded ones. The `--filter` and
+  `--exclude` given with the preset, which the sidecar has recorded since
+  v0.10.3, now count as well. If the recorded variant is not in the revision
+  asked about, a note says so and the plain files are compared. `list-files --preset safetensors` lists the same files
+  the download would fetch, and names the others on stderr.
+- **The lockfile moves the HTTP and TLS stack to its current releases:**
+  `reqwest` 0.13.6, `aws-lc-rs` 1.20.0 and `aws-lc-sys` 0.48.0. The
+  `ClientHello` is unchanged: `tests/tls.rs` still reads `X25519MLKEM768`
+  first from every client.
+- **The FAQ and `SECURITY.md` say how hf-fm stands against CNSA 2.0:** it is
+  not compliant, and why. The FAQ cites RFC 10024 for the hybrid key
+  exchange, and a new measurement of nine HuggingFace hosts.
+
+### Fixed
+
+- **A repo-level read counts each weight once in the cases v0.14.3 left
+  open.** `inspect <repo>`, `diff`, and the sizes `quants` gives safetensors
+  candidates now read what `transformers` or `diffusers` would load:
+  - a precision variant beside its plain file, such as
+    `model.fp16.safetensors` beside `model.safetensors`, is left out;
+  - in a `diffusers` pipeline (a repo with a `model_index.json`), only the
+    components it names are read, not the single-file checkpoints at the
+    root;
+  - a subfolder's own shard index is followed within that folder;
+  - a root `consolidated*.safetensors`, or an `original/` folder, whose size
+    matches the root weights' is a second copy, even without an index.
+
+  Each file left out is named on stderr with the reason.
+- **Plain `inspect <repo>` no longer shows one component of a pipeline as
+  the whole repo.** When a pipeline also has a root shard index, as the
+  `nvidia/Cosmos3` repos do, it printed that index alone and missed the
+  `vae/`. It now reads the components `model_index.json`
+  names, as `--dtypes` does.
+- **`diff` and `inspect --tree` no longer lose tensors when two components
+  of a pipeline use the same names.** SDXL's two text encoders share 196
+  names, so `diff` compared 2,445 of its 2,641 tensors and the tree showed
+  as many. Folders that share names now put theirs in front, as in
+  `text_encoder_2/text_model.final_layer_norm.weight`, on both sides of a
+  `diff`. When two files of one folder share a name, `--tree` shows both,
+  and `diff` compares the last copy, as before, and now says so.
+
 ## [0.14.3] — Repo-level reads follow the shard index
 
 ### Added

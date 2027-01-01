@@ -76,6 +76,21 @@ let config = Filter::pth().build()?;
 let config = Filter::config_only().build()?;
 ```
 
+Since v0.14.4 `Filter::safetensors()` no longer downloads the copies it can recognise. It leaves out a precision variant beside its plain file, the files a `diffusers` pipeline does not use, and a second copy of the root weights; the [CLI reference](cli-reference.md#what---preset-safetensors-leaves-out) gives the rules. It does so by turning on `follow_loader`, which you can set on any builder:
+
+```rust
+// The fp16 files where a folder has them, the plain ones elsewhere
+let config = Filter::safetensors().variant("fp16").build()?;
+
+// Every .safetensors file, as before v0.14.4
+let config = Filter::safetensors().follow_loader(false).build()?;
+
+// The preset's choice, and this folder whatever the rules say
+let config = Filter::safetensors().filter("original/*").build()?;
+```
+
+A file that matches a pattern added with `.filter()` is always downloaded. To see what is left out, ask for the [detailed plan](#download-plan-dry-run-api).
+
 Presets are starting points — chain additional builder calls to customize:
 
 ```rust
@@ -161,6 +176,18 @@ println!("To download: {} bytes ({} files)",
     plan.download_bytes, plan.files_to_download());
 ```
 
+`download_plan_detailed` (since v0.14.4) returns the same plan with what the preset leaves out, and why:
+
+```rust
+let detailed = hf_fetch_model::download_plan_detailed("openai/gpt-oss-20b", &config).await?;
+println!("To download: {} bytes", detailed.plan.download_bytes);
+for file in &detailed.left_out {
+    println!("left out: {} ({:?})", file.filename, file.reason);
+}
+```
+
+Its `variant_missing` lists the folders that lack the variant asked for, and `pipeline_unread` says why a `model_index.json` could not be read.
+
 The plan also computes an optimized config based on the file size distribution:
 
 ```rust
@@ -172,9 +199,11 @@ let custom = plan.recommended_config_builder()
     .concurrency(2)
     .build()?;
 
-// Execute with the optimized config
-let outcome = hf_fetch_model::download_with_plan(&plan, &optimized).await?;
+// Download with the config the plan was made with: it decides which files
+let outcome = hf_fetch_model::download_with_plan(&plan, &config).await?;
 ```
+
+The recommended config holds performance settings only. It has no filters, so passing it to `download_with_plan` fetches the whole repo, including what the plan leaves out: add your own filters to `recommended_config_builder()` first.
 
 When no explicit plan is used, `download_with_config()` internally computes a plan and applies recommended settings for any fields the caller did not explicitly set.
 
@@ -253,17 +282,17 @@ let (info, source, stats) = hf_fetch_model::inspect_safetensors_with_config(
 
 The cache-only functions (`inspect_*_cached`, `fetch_*_cached`, `list_cached_*`) take no config and always read the default cache.
 
-A repo-level read follows the shard index (since v0.14.3). When a repo has a `model.safetensors.index.json`, `inspect_repo_safetensors` and `inspect::inspect_repo_safetensors_cached` read only the shards it names, so a second copy of the weights kept beside them (`openai/gpt-oss-20b`'s `original/model.safetensors`) is not counted twice. The `_detailed` variants return the same shards in a `RepoSafetensors`, with the files left out in its `left_out` field:
+A repo-level read counts each weight once. `inspect_repo_safetensors` and `inspect::inspect_repo_safetensors_cached` read the files `transformers` or `diffusers` would load: the shards an index names (since v0.14.3), and since v0.14.4 a pipeline's components and the plain file rather than a variant beside it. A second copy of the weights (`openai/gpt-oss-20b`'s `original/model.safetensors`) is not counted twice. The `_detailed` variants return the same shards in a `RepoSafetensors`, with the files left out in its `left_out` field:
 
 ```rust
 let repo = hf_fetch_model::inspect_repo_safetensors_detailed("openai/gpt-oss-20b", None, None).await?;
 println!("{} shards read", repo.shards.len());
 for file in &repo.left_out {
-    println!("left out: {} ({:?} bytes)", file.filename, file.size);
+    println!("left out: {} ({:?} bytes, {:?})", file.filename, file.size, file.reason);
 }
 ```
 
-A repo with no index is read whole, and so is one where none of the indexed shards is present (a cache holding only some other `.safetensors` file still shows it).
+A rule that would leave nothing to read does not apply, so a cache holding only some other `.safetensors` file still shows it. To read a precision variant, pass a config built with `.variant("fp16")` to `inspect_repo_safetensors_detailed_with_config`, or to `inspect::inspect_repo_safetensors_cached_detailed_with_config` for the cache alone.
 
 ## Shared HTTP client
 
@@ -298,7 +327,9 @@ for s in &summaries {
 }
 ```
 
-The two answer different questions. `cache_repo_usage` lists a repo's logical files, each at its own size. Since v0.12.2, `total_size` is the bytes the repo's whole directory occupies on disk, which is what deleting it would free. The two can differ: on Windows, where snapshot files written before v0.12.6 are copies of their blobs rather than links, the repo holds those bytes twice. `cache::plan_dedupe` and `cache::apply_dedupe` (since v0.12.6) replace each such copy with a hard link to its blob, after comparing the two byte for byte:
+To compare a cache with the Hub, `cache::repo_status_with_config` (since v0.14.4) takes the `FetchConfig` of a download: a file that config would not fetch is `Excluded`, not `Missing`.
+
+The first two answer different questions. `cache_repo_usage` lists a repo's logical files, each at its own size. Since v0.12.2, `total_size` is the bytes the repo's whole directory occupies on disk, which is what deleting it would free. The two can differ: on Windows, where snapshot files written before v0.12.6 are copies of their blobs rather than links, the repo holds those bytes twice. `cache::plan_dedupe` and `cache::apply_dedupe` (since v0.12.6) replace each such copy with a hard link to its blob, after comparing the two byte for byte:
 
 ```rust
 use hf_fetch_model::cache;

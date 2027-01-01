@@ -1,6 +1,6 @@
 # Frequently Asked Questions
 
-<!-- Last updated: 2026-12-20, hf-fm v0.14.2 (the Minimum Rust Version moved to 1.95); before that, 2026-12-19, hf-fm v0.14.1 (post-quantum TLS: a new entry, and the TLS-pinning answer's floors moved to rustls 0.23.49; before that, v0.14.0: a link to the disk swap tutorial; `cache move --relink`, links that name the volume, and `status --strict`, in the cache section; before that, v0.13.1: replacing the disk moved repos live on, and `du`'s `TARGET MISSING`; before that, v0.13.0: moving a repo to another disk with `cache move`; before that, v0.12.6: reclaiming the duplicated copies with `cache dedupe`; before that, v0.12.5: duplicated copies and repos moved behind a link; before that, v0.12.3: growing read-ahead: GGUF costs, which models cannot be inspected remotely; reading tensor metadata from Rust; .pth on the range substrate; raising the range budgets) -->
+<!-- Last updated: 2027-01-01, hf-fm v0.14.4 (why `--preset safetensors` leaves files out: a new entry; post-quantum TLS: CNSA 2.0 and RFC 10024); before that, 2026-12-20, hf-fm v0.14.2 (the Minimum Rust Version moved to 1.95); before that, 2026-12-19, hf-fm v0.14.1 (post-quantum TLS: a new entry, and the TLS-pinning answer's floors moved to rustls 0.23.49; before that, v0.14.0: a link to the disk swap tutorial; `cache move --relink`, links that name the volume, and `status --strict`, in the cache section; before that, v0.13.1: replacing the disk moved repos live on, and `du`'s `TARGET MISSING`; before that, v0.13.0: moving a repo to another disk with `cache move`; before that, v0.12.6: reclaiming the duplicated copies with `cache dedupe`; before that, v0.12.5: duplicated copies and repos moved behind a link; before that, v0.12.3: growing read-ahead: GGUF costs, which models cannot be inspected remotely; reading tensor metadata from Rust; .pth on the range substrate; raising the range budgets) -->
 
 <!--
 STYLE CONVENTIONS for editing this FAQ — keep growth consistent.
@@ -62,6 +62,7 @@ A living list of the questions we and our early users have actually run into. If
   - [Which quant of a model fits my GPU?](#which-quant-of-a-model-fits-my-gpu)
   - [How reliable is `quants`'s sibling-repo discovery?](#how-reliable-is-quantss-sibling-repo-discovery)
   - [How do I list only the weight files in a repo, not the tokenizer and README?](#how-do-i-list-only-the-weight-files-in-a-repo-not-the-tokenizer-and-readme)
+  - [Why does `--preset safetensors` leave out some `.safetensors` files?](#why-does---preset-safetensors-leave-out-some-safetensors-files)
   - [Why did `list-files` say "509 GiB total" for a repo I'd never download in full?](#why-did-list-files-say-509-gib-total-for-a-repo-id-never-download-in-full)
   - [How do I see what is already cached locally?](#how-do-i-see-what-is-already-cached-locally)
 - [Cache location and management](#cache-location-and-management)
@@ -162,7 +163,17 @@ cargo update -p rustls -p rustls-webpki
 
 ### Are hf-fm's connections post-quantum?
 
-Yes, with every HuggingFace host that supports it: of the seven hf-fm has been seen to reach, on 2026-12-19 all but the legacy `cdn-lfs.hf.co`. Since v0.14.1, hf-fm requires `rustls` 0.23.49, which offers the hybrid key exchange `X25519MLKEM768` (classical `X25519` plus the post-quantum ML-KEM-768) first and falls back to a classical group, P-384 first, for a server without it. Versions 0.11.3 to 0.14.0, built from their published lockfiles, offered it last, so they got it only from servers that asked for it with a HelloRetryRequest, as HuggingFace's do, at the cost of one more round trip per first handshake. It protects the key exchange against "record now, decrypt later"; the certificates that authenticate the servers are still classical.
+Their key exchange is, with every HuggingFace host that supports it: of nine measured on 2027-01-01, all but the legacy `cdn-lfs.hf.co`. Since v0.14.1, hf-fm requires `rustls` 0.23.49, which offers the hybrid key exchange `X25519MLKEM768` (classical `X25519` plus the post-quantum ML-KEM-768, standardised in [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024)) first and falls back to a classical group, P-384 first, for a server without it. Versions 0.11.3 to 0.14.0, built from their published lockfiles, offered it last, so they got it only from servers that asked for it with a HelloRetryRequest, as HuggingFace's do, at the cost of one more round trip per first handshake. It protects the key exchange against "record now, decrypt later"; the certificates that authenticate the servers are still classical.
+
+**Is that CNSA 2.0 compliant?** No. CNSA 2.0 is the NSA's algorithm suite for US national security systems, and it asks for more than hf-fm or the Hub offers today:
+
+| | CNSA 2.0 | An hf-fm connection to the Hub |
+|---|---|---|
+| Key exchange | ML-KEM-1024 | ML-KEM-768, in a hybrid with `X25519` |
+| Server certificate | ML-DSA-87 | RSA-2048 with SHA-256, on all nine hosts |
+| Encryption | AES-256 | AES-256 or AES-128, as the server picks; several pick AES-128 |
+
+The certificates are the servers' to change. None of the nine accepted ML-KEM-1024 alone, and two accepted it in a hybrid (`SecP384r1MLKEM1024`). hf-fm keeps the classical fallback because `cdn-lfs.hf.co` still needs it. For everyone else the hybrid already answers the pressing risk: traffic recorded today and decrypted once a quantum computer exists. A forged certificate would need that computer at the moment of the connection.
 
 ### Is the `hf-fm` binary code-signed? Why did my antivirus flag it?
 
@@ -268,8 +279,8 @@ Call `hf_fetch_model::inspect_safetensors`, `inspect_gguf`, `inspect_npz` or `in
 
 ```
 $ hf-fm diff openai/gpt-oss-20b openai/gpt-oss-120b --dtypes
-Left out 1 file (12.82 GiB) not named by model.safetensors.index.json in openai/gpt-oss-20b: original/model.safetensors
-Left out 7 files (60.77 GiB) not named by model.safetensors.index.json in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
+Left out 1 file (12.82 GiB) not named by the shard index in openai/gpt-oss-20b: original/model.safetensors
+Left out 7 files (60.77 GiB) not named by the shard index in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
   A: openai/gpt-oss-20b
   B: openai/gpt-oss-120b
 
@@ -392,6 +403,19 @@ hf-fm list-files google/gemma-scope-2b-pt-transcoders --preset npz
 ```
 
 The presets bundle the weight extension plus the common config files (`*.json`, `*.txt`, and for `npz` the `config.yaml` GemmaScope uses). Available presets are `safetensors`, `gguf`, `npz`, `pth`, and `config-only` — `hf-fm list-files --help` shows the full list.
+
+### Why does `--preset safetensors` leave out some `.safetensors` files?
+
+Because they repeat the model, or its pipeline does not use them. Many repos hold the same weights in two precisions, in two layouts, or both as a pipeline and as one file: all of SDXL's `.safetensors` files come to 32.82 GiB, where `diffusers` downloads 13.24. Since v0.14.4 the preset fetches what `diffusers` would and names the others, with the reason:
+
+```
+$ hf-fm stabilityai/stable-diffusion-xl-base-1.0 --preset safetensors --dry-run
+Left out 5 files (6.62 GiB) holding another variant of the weights: text_encoder/model.fp16.safetensors, text_encoder_2/model.fp16.safetensors, unet/diffusion_pytorch_model.fp16.safetensors and 2 more
+Left out 3 files (12.97 GiB) not read by the pipeline in model_index.json: sd_xl_base_1.0.safetensors, sd_xl_base_1.0_0.9vae.safetensors, sd_xl_offset_example-lora_1.0.safetensors
+Hint: add --filter "*.safetensors" to include every file
+```
+
+Three ways to choose otherwise: `--filter "*.safetensors"` downloads them all, `--filter` with a narrower pattern (`"sd_xl_base_1.0.safetensors"`) adds just that file, and `--variant fp16` takes the half-precision weights instead of the full ones, 6.62 GiB here. ComfyUI and similar tools often want the single-file checkpoint: add it with `--filter`, or fetch it alone with `hf-fm download-file`. The exact rules are in the [CLI reference](cli-reference.md#what---preset-safetensors-leaves-out).
 
 ### Why did `list-files` say "509 GiB total" for a repo I'd never download in full?
 

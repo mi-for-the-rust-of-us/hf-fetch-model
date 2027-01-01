@@ -707,9 +707,10 @@ pub struct QuantCandidate {
     /// Backlink verification outcome (see [`QuantVerification`]).
     pub verification: QuantVerification,
     /// The candidate repo's file listing (sizes and SHA256 where known),
-    /// without the `.safetensors` files its `model.safetensors.index.json`
-    /// does not name (since v0.14.3), so that a safetensors candidate is
-    /// sized once.
+    /// without the `.safetensors` files a loader would not read (those its
+    /// shard index does not name since v0.14.3; variants, second copies and
+    /// files outside a pipeline since v0.14.4), so that a safetensors
+    /// candidate is sized once.
     pub files: Vec<crate::repo::RepoFile>,
 }
 
@@ -780,48 +781,38 @@ fn pick_backlink_representative(
 }
 
 /// Removes from a safetensors candidate's listing the `.safetensors` files
-/// its `model.safetensors.index.json` does not name, so that `hf-fm quants`
-/// sizes the model once: `openai/gpt-oss-20b`'s `original/model.safetensors`
-/// is a second copy of the checkpoint, and adding it doubled the size
-/// `--fits` judged.
+/// a loader would not read, so that `hf-fm quants` sizes the model once:
+/// `openai/gpt-oss-20b`'s `original/model.safetensors` is a second copy of
+/// the checkpoint, and adding it doubled the size `--fits` judged.
 ///
-/// The index is fetched only when the file names cannot settle the question
-/// (see `inspect::index_shards_for_candidate`). If that fetch fails, the
-/// listing is kept whole: a transient failure must not hide a candidate, and
-/// the size then errs high, as it did before v0.14.3.
-async fn drop_unindexed_safetensors(
+/// The files are chosen exactly as `inspect` chooses them (see
+/// `inspect::left_out_of_candidate`), so the two cannot disagree. If an
+/// index cannot be fetched, the listing is kept whole: a transient failure
+/// must not hide a candidate, and the size then errs high, as it did before
+/// v0.14.3.
+async fn drop_left_out(
     repo_id: &str,
     files: Vec<crate::repo::RepoFile>,
     token: Option<&str>,
 ) -> Vec<crate::repo::RepoFile> {
-    let Ok(Some(index_shards)) =
-        crate::inspect::index_shards_for_candidate(repo_id, &files, token).await
-    else {
-        return files;
-    };
-    without_unindexed_safetensors(files, &index_shards)
+    match crate::inspect::left_out_of_candidate(repo_id, &files, token).await {
+        Ok(left_out) => without_left_out(files, &left_out),
+        Err(_) => files,
+    }
 }
 
-/// `files` without the `.safetensors` files `index_shards` does not name,
-/// split exactly as `inspect` splits a repo, so the two cannot disagree:
-/// other files are kept, and when none of the indexed shards is listed the
-/// listing is kept whole.
-fn without_unindexed_safetensors(
+/// `files` without those in `left_out`; the order is kept.
+fn without_left_out(
     files: Vec<crate::repo::RepoFile>,
-    index_shards: &[String],
+    left_out: &[crate::inspect::LeftOutFile],
 ) -> Vec<crate::repo::RepoFile> {
-    let safetensors: Vec<(String, Option<u64>)> = files
-        .iter()
-        .filter(|f| f.filename.ends_with(".safetensors"))
-        // BORROW: explicit .clone() — the split takes owned names
-        .map(|f| (f.filename.clone(), f.size))
-        .collect();
-    let (_, left_out) = crate::inspect::split_by_index(safetensors, Some(index_shards));
-    let left_out: std::collections::HashSet<String> =
-        left_out.into_iter().map(|f| f.filename).collect();
+    let left_out: std::collections::HashSet<&str> =
+        // BORROW: explicit .as_str() instead of Deref coercion
+        left_out.iter().map(|f| f.filename.as_str()).collect();
     files
         .into_iter()
-        .filter(|f| !left_out.contains(&f.filename))
+        // BORROW: explicit .as_str() instead of Deref coercion
+        .filter(|f| !left_out.contains(f.filename.as_str()))
         .collect()
 }
 
@@ -854,7 +845,7 @@ async fn build_quant_candidate(
         .collect();
 
     let Some(representative) = pick_backlink_representative(&gguf_files) else {
-        let files = drop_unindexed_safetensors(&candidate_repo_id, files, token).await;
+        let files = drop_left_out(&candidate_repo_id, files, token).await;
         return Some(QuantCandidate {
             repo_id: candidate_repo_id,
             verification: QuantVerification::Unverified,
@@ -1291,46 +1282,22 @@ mod tests {
         files.iter().map(|f| f.filename.as_str()).collect()
     }
 
-    #[test]
-    fn a_safetensors_candidate_loses_its_unindexed_copy() {
-        // `openai/gpt-oss-20b`'s layout: before v0.14.3 `quants` summed all
-        // four `.safetensors` files, the `original/` copy included.
+    #[tokio::test]
+    async fn a_safetensors_candidate_loses_its_second_copy() {
+        // `mistralai/Voxtral-Mini-4B-Realtime-2602`'s layout, which needs no
+        // index and so no request: until v0.14.4 `quants` summed both files.
         let files = vec![
             listed("config.json", 1),
-            listed("model-00000-of-00002.safetensors", 10),
-            listed("model-00001-of-00002.safetensors", 10),
-            listed("model-00002-of-00002.safetensors", 10),
-            listed("model.safetensors.index.json", 1),
-            listed("original/model.safetensors", 30),
+            listed("consolidated.safetensors", 30),
+            listed("model.safetensors", 30),
+            listed("model.fp16.safetensors", 15),
         ];
-        let index = [
-            "model-00000-of-00002.safetensors".to_owned(),
-            "model-00001-of-00002.safetensors".to_owned(),
-            "model-00002-of-00002.safetensors".to_owned(),
-        ];
-        let kept = without_unindexed_safetensors(files, &index);
+        let kept = drop_left_out("org/no-such-repo", files, None).await;
         assert_eq!(
             names(&kept),
-            [
-                "config.json",
-                "model-00000-of-00002.safetensors",
-                "model-00001-of-00002.safetensors",
-                "model-00002-of-00002.safetensors",
-                "model.safetensors.index.json",
-            ],
-            "only the unindexed .safetensors file goes; the order is kept"
+            ["config.json", "model.safetensors"],
+            "only the extra .safetensors files go; the order is kept"
         );
-    }
-
-    #[test]
-    fn a_listing_without_any_indexed_shard_is_kept_whole() {
-        let files = vec![
-            listed("original/model.safetensors", 30),
-            listed("README.md", 1),
-        ];
-        let index = ["model-00001-of-00001.safetensors".to_owned()];
-        let kept = without_unindexed_safetensors(files, &index);
-        assert_eq!(names(&kept), ["original/model.safetensors", "README.md"]);
     }
 
     #[test]

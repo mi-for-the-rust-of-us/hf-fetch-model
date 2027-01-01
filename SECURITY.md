@@ -106,7 +106,10 @@ Out of scope:
   published builds offered it last and got it only from servers that asked
   for it, as HuggingFace's do; now any server that supports it gets it
   without asking. A server without it gets a classical group, P-384 first.
-  The server certificates remain classical. `tests/tls.rs` fails if the
+  The server certificates remain classical, and hf-fm is not CNSA 2.0
+  compliant: that suite asks for ML-KEM-1024, ML-DSA certificates and
+  AES-256 only ([details](docs/FAQ.md#are-hf-fms-connections-post-quantum)).
+  `tests/tls.rs` fails if the
   order is lost: it reads, on a loopback socket, the `ClientHello` that
   hf-fm's client, `hf-hub`'s two clients and `hf-xet`'s send (`hf-xet`
   through a mock Hub), so nothing leaves the machine. `deny.toml` keeps
