@@ -1,6 +1,6 @@
 # Frequently Asked Questions
 
-<!-- Last updated: 2026-12-20, hf-fm v0.14.2 (the Minimum Rust Version moved to 1.95); before that, 2026-12-19, hf-fm v0.14.1 (post-quantum TLS: a new entry, and the TLS-pinning answer's floors moved to rustls 0.23.49; before that, v0.14.0: a link to the disk swap tutorial; `cache move --relink`, links that name the volume, and `status --strict`, in the cache section; before that, v0.13.1: replacing the disk moved repos live on, and `du`'s `TARGET MISSING`; before that, v0.13.0: moving a repo to another disk with `cache move`; before that, v0.12.6: reclaiming the duplicated copies with `cache dedupe`; before that, v0.12.5: duplicated copies and repos moved behind a link; before that, v0.12.3: growing read-ahead: GGUF costs, which models cannot be inspected remotely; reading tensor metadata from Rust; .pth on the range substrate; raising the range budgets) -->
+<!-- Last updated: 2027-01-01, hf-fm v0.14.4 (why `--preset safetensors` leaves files out: a new entry; post-quantum TLS: CNSA 2.0 and RFC 10024); before that, 2026-12-20, hf-fm v0.14.2 (the Minimum Rust Version moved to 1.95); before that, 2026-12-19, hf-fm v0.14.1 (post-quantum TLS: a new entry, and the TLS-pinning answer's floors moved to rustls 0.23.49; before that, v0.14.0: a link to the disk swap tutorial; `cache move --relink`, links that name the volume, and `status --strict`, in the cache section; before that, v0.13.1: replacing the disk moved repos live on, and `du`'s `TARGET MISSING`; before that, v0.13.0: moving a repo to another disk with `cache move`; before that, v0.12.6: reclaiming the duplicated copies with `cache dedupe`; before that, v0.12.5: duplicated copies and repos moved behind a link; before that, v0.12.3: growing read-ahead: GGUF costs, which models cannot be inspected remotely; reading tensor metadata from Rust; .pth on the range substrate; raising the range budgets) -->
 
 <!--
 STYLE CONVENTIONS for editing this FAQ — keep growth consistent.
@@ -406,7 +406,7 @@ The presets bundle the weight extension plus the common config files (`*.json`, 
 
 ### Why does `--preset safetensors` leave out some `.safetensors` files?
 
-Because they repeat the model, or its pipeline does not use them. Many repos hold the same weights in two precisions, in two layouts, or both as a pipeline and as one file: all of SDXL's `.safetensors` files come to 32.82 GiB, for a model that loads from 13.24. Since v0.14.4 the preset downloads one copy and names the others, with the reason:
+Because they repeat the model, or its pipeline does not use them. Many repos hold the same weights in two precisions, in two layouts, or both as a pipeline and as one file: all of SDXL's `.safetensors` files come to 32.82 GiB, where `diffusers` downloads 13.24. Since v0.14.4 the preset fetches what `diffusers` would and names the others, with the reason:
 
 ```
 $ hf-fm stabilityai/stable-diffusion-xl-base-1.0 --preset safetensors --dry-run

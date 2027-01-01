@@ -172,7 +172,9 @@ struct SnapshotVariant<T> {
 ///
 /// # Errors
 ///
-/// As [`write_snapshot`].
+/// Returns [`FetchError::InvalidArgument`] if `serde_json` cannot serialize
+/// the snapshot.
+/// Returns [`FetchError::Io`] if the file cannot be written or renamed.
 pub fn write_snapshot_with_variant(
     repo_dir: &Path,
     snapshot: &Snapshot,
@@ -191,7 +193,8 @@ pub fn write_snapshot_with_variant(
 ///
 /// # Errors
 ///
-/// As [`read_snapshot`].
+/// Returns [`FetchError::Io`] if the sidecar exists but cannot be read.
+/// Returns [`FetchError::InvalidArgument`] if it is not valid `JSON`.
 pub fn read_snapshot_variant(repo_dir: &Path) -> Result<Option<String>, FetchError> {
     let sidecar: Option<SnapshotVariant<serde::de::IgnoredAny>> = read_sidecar(repo_dir)?;
     Ok(sidecar.and_then(|s| s.variant))

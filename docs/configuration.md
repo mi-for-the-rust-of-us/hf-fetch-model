@@ -76,7 +76,7 @@ let config = Filter::pth().build()?;
 let config = Filter::config_only().build()?;
 ```
 
-Since v0.14.4 `Filter::safetensors()` downloads each weight once. It leaves out a precision variant beside its plain file, the files a `diffusers` pipeline does not use, and a second copy of the root weights; the [CLI reference](cli-reference.md#what---preset-safetensors-leaves-out) gives the rules. It does so by turning on `follow_loader`, which you can set on any builder:
+Since v0.14.4 `Filter::safetensors()` no longer downloads the copies it can recognise. It leaves out a precision variant beside its plain file, the files a `diffusers` pipeline does not use, and a second copy of the root weights; the [CLI reference](cli-reference.md#what---preset-safetensors-leaves-out) gives the rules. It does so by turning on `follow_loader`, which you can set on any builder:
 
 ```rust
 // The fp16 files where a folder has them, the plain ones elsewhere
@@ -199,9 +199,11 @@ let custom = plan.recommended_config_builder()
     .concurrency(2)
     .build()?;
 
-// Execute with the optimized config
-let outcome = hf_fetch_model::download_with_plan(&plan, &optimized).await?;
+// Download with the config the plan was made with: it decides which files
+let outcome = hf_fetch_model::download_with_plan(&plan, &config).await?;
 ```
+
+The recommended config holds performance settings only. It has no filters, so passing it to `download_with_plan` fetches the whole repo, including what the plan leaves out: add your own filters to `recommended_config_builder()` first.
 
 When no explicit plan is used, `download_with_config()` internally computes a plan and applies recommended settings for any fields the caller did not explicitly set.
 

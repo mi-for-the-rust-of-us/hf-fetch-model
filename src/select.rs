@@ -62,6 +62,9 @@ pub(crate) struct Component {
     /// Whether it is a model with weights, as opposed to a tokenizer, a
     /// scheduler or a processor, or a slot left empty (`[null, null]`).
     pub(crate) has_weights: bool,
+    /// The weight name its library loads, one of [`WEIGHT_STEMS`]; `None`
+    /// for a library other than `transformers` and `diffusers`.
+    pub(crate) stem: Option<&'static str>,
 }
 
 /// What `diffusers` reads from a `model_index.json` to choose files.
@@ -147,6 +150,21 @@ fn without_shard_suffix(s: &str) -> &str {
 /// `model.safetensors-00001-of-00002.safetensors`, which are plain weights.
 fn is_variant_name(s: &str) -> bool {
     !s.is_empty() && !s.contains('.') && s != "safetensors"
+}
+
+/// Whether `variant` names another precision, or an `EMA` version, of the
+/// plain weights, as `fp16`, `bf16`, `8bit` and `non_ema` do.
+///
+/// Any other word may name a part of the model, as `mtp` would in
+/// `model.mtp.safetensors`, so its file is not taken for a copy.
+fn is_weight_copy(variant: &str) -> bool {
+    let v = variant.to_ascii_lowercase();
+    // BORROW: explicit .as_str() instead of Deref coercion
+    matches!(v.as_str(), "ema" | "non_ema")
+        || v.strip_suffix("bit").is_some_and(is_number)
+        || ["fp", "bf", "int", "nf"]
+            .iter()
+            .any(|kind| v.strip_prefix(kind).is_some_and(is_number))
 }
 
 /// Reads a base name as a loader's weight name, or `None` for any other
@@ -259,8 +277,12 @@ pub(crate) fn index_files_needed(
 
     let mut by_dir: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for file in &files {
-        // A variant beside the plain shards does not open the question.
-        if file.weight.is_none_or(|w| w.variant.is_none()) {
+        // Another precision beside the plain shards does not open the question.
+        if !file
+            .weight
+            .and_then(|w| w.variant)
+            .is_some_and(is_weight_copy)
+        {
             by_dir
                 .entry(file.dir)
                 .or_default()
@@ -284,16 +306,18 @@ pub(crate) fn index_files_needed(
 }
 
 impl Pipeline {
-    /// Parses a `model_index.json`.
+    /// Parses a `model_index.json`; `None` if it is not a `diffusers` one.
     ///
     /// As in `diffusers`, a component is any key but `_class_name` whose
-    /// value is an array.
+    /// value is an array, and a pipeline must have a `_class_name`. Other
+    /// projects use the same file name: `meituan-longcat/LongCat-Video`'s
+    /// holds only a `model_name`, and says nothing about the files.
     ///
     /// # Errors
     ///
     /// Returns [`FetchError::SafetensorsHeader`] if the content is not a
     /// `JSON` object.
-    pub(crate) fn parse(content: &str, repo_id: &str) -> Result<Self, FetchError> {
+    pub(crate) fn parse(content: &str, repo_id: &str) -> Result<Option<Self>, FetchError> {
         let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(content)
             .map_err(|e| FetchError::SafetensorsHeader {
                 // BORROW: explicit .to_owned() for &str → owned String field
@@ -316,19 +340,29 @@ impl Pipeline {
             .iter()
             .filter(|(key, _)| !matches!(key.as_str(), "_class_name" | "_ignore_files"))
             .filter_map(|(key, value)| {
-                let class = value.as_array()?.get(1).and_then(serde_json::Value::as_str);
+                let value = value.as_array()?;
+                let class = value.get(1).and_then(serde_json::Value::as_str);
+                let stem = match value.first().and_then(serde_json::Value::as_str) {
+                    Some("transformers") => Some("model"),
+                    Some("diffusers") => Some("diffusion_pytorch_model"),
+                    Some(_) | None => None,
+                };
                 Some(Component {
                     // BORROW: explicit .clone() for owned String field
                     name: key.clone(),
                     has_weights: class.is_some_and(class_has_weights),
+                    stem,
                 })
             })
             .collect();
+        if components.is_empty() || !map.contains_key("_class_name") {
+            return Ok(None);
+        }
         components.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(Self {
+        Ok(Some(Self {
             components,
             ignore_files,
-        })
+        }))
     }
 
     /// Whether `folder` is the folder of a component this pipeline names.
@@ -379,10 +413,11 @@ pub(crate) fn select(
 
     let named = shards_named(&files, facts);
     let mut out = Exclusions::new();
-    let other_variants = other_variants(&files, facts.variant, &named);
+    let usable = not_ignored(&mut out, &files, facts.pipeline.as_ref());
+    let other_variants = other_variants(&usable, facts.variant, &named);
     exclude(&mut out, &files, other_variants);
     if let Some(pipeline) = &facts.pipeline {
-        let extra = outside_pipeline(listing, &files, pipeline);
+        let extra = outside_pipeline(listing, &usable, pipeline);
         exclude(&mut out, &files, extra);
     }
     let unnamed = not_in_index(&files, facts, &named);
@@ -421,13 +456,14 @@ pub(crate) fn select_for_download(
     check_variant(&files, variant)?;
 
     let mut out = Exclusions::new();
+    let usable = not_ignored(&mut out, &files, pipeline);
     exclude(
         &mut out,
         &files,
-        other_variants(&files, variant, &HashSet::new()),
+        other_variants(&usable, variant, &HashSet::new()),
     );
     if let Some(pipeline) = pipeline {
-        exclude(&mut out, &files, not_downloaded(&files, pipeline));
+        exclude(&mut out, &files, not_downloaded(&usable, pipeline));
     }
     exclude(&mut out, &files, second_copies(&files));
     out.retain(|path, _| !always_keep(path));
@@ -444,8 +480,32 @@ pub(crate) fn sizes_needed<'a>(mut paths: impl Iterator<Item = &'a str>) -> bool
     })
 }
 
+/// Adds to `out` the files `_ignore_files` lists, and returns the others.
+///
+/// `diffusers` drops them before it looks at anything else, so an ignored
+/// plain file does not hide its variant.
+fn not_ignored<'a>(
+    out: &mut Exclusions<'a>,
+    files: &[Entry<'a>],
+    pipeline: Option<&Pipeline>,
+) -> Vec<Entry<'a>> {
+    if let Some(pipeline) = pipeline {
+        let ignored = files
+            .iter()
+            .filter(|f| pipeline.ignore_files.iter().any(|i| i == f.path))
+            .map(|f| (f.path, LeftOutReason::NotInPipeline))
+            .collect();
+        exclude(out, files, ignored);
+    }
+    files
+        .iter()
+        .filter(|f| !out.contains_key(f.path))
+        .copied()
+        .collect()
+}
+
 /// The files `diffusers` does not download for this pipeline: those without a
-/// standard weight name, and those `_ignore_files` lists.
+/// standard weight name.
 ///
 /// A component folder with no standard weight name is kept whole.
 fn not_downloaded<'a>(files: &[Entry<'a>], pipeline: &Pipeline) -> Exclusions<'a> {
@@ -455,7 +515,7 @@ fn not_downloaded<'a>(files: &[Entry<'a>], pipeline: &Pipeline) -> Exclusions<'a
         .filter(|f| {
             let top = f.dir.split('/').next().unwrap_or_default();
             let kept_whole = pipeline.names(top) && !with_weights.contains(top);
-            (f.weight.is_none() && !kept_whole) || pipeline.ignore_files.iter().any(|i| i == f.path)
+            f.weight.is_none() && !kept_whole
         })
         .map(|f| (f.path, LeftOutReason::NotInPipeline))
         .collect()
@@ -475,6 +535,8 @@ fn finish(files: &[Entry<'_>], out: &Exclusions<'_>, variant: Option<&str>) -> S
     let mut selection = Selection::default();
     let mut with_variant = HashSet::new();
     let mut missing = BTreeSet::new();
+    // EXPLICIT: one pass fills both lists and the two folder sets; an iterator
+    // chain would need four
     for file in files {
         // BORROW: explicit .to_owned() for &str → owned String
         let filename = file.path.to_owned();
@@ -553,16 +615,18 @@ fn shards_named<'a>(files: &[Entry<'a>], facts: &Facts<'_>) -> HashSet<&'a str> 
 }
 
 /// In each folder, the files that hold the same weights as the ones chosen:
-/// without a variant asked for, every variant beside its plain file; with
-/// one, the plain file and the other variants beside it.
+/// without a variant asked for, every other precision beside its plain file;
+/// with one, the plain file and the other precisions beside it.
 ///
-/// A variant with no plain file is kept, for nothing else holds its weights.
+/// A variant with no plain file is kept, for nothing else holds its weights,
+/// and so is one whose name is not a precision's ([`is_weight_copy`]).
 fn other_variants<'a>(
     files: &[Entry<'a>],
     variant: Option<&str>,
     named: &HashSet<&str>,
 ) -> Exclusions<'a> {
     let mut by_weights: HashMap<(&str, &str), Vec<(&'a str, WeightName<'a>)>> = HashMap::new();
+    // EXPLICIT: grouping by folder and stem builds a map of lists
     for file in files {
         if let Some(weight) = file.weight {
             by_weights
@@ -572,6 +636,8 @@ fn other_variants<'a>(
         }
     }
     let mut out = Exclusions::new();
+    // EXPLICIT: each group first settles which variant it keeps, then adds to
+    // one shared map
     for group in by_weights.values() {
         let has = |v: Option<&str>| group.iter().any(|(_, w)| w.variant == v);
         let chosen = if variant.is_some() && has(variant) {
@@ -586,7 +652,11 @@ fn other_variants<'a>(
             .iter()
             .any(|(_, w)| w.variant == chosen && !w.old_form);
         for (path, weight) in group {
-            let keep = weight.variant == chosen && !(weight.old_form && new_form);
+            let keep = if weight.variant == chosen {
+                !(weight.old_form && new_form)
+            } else {
+                weight.variant.is_some_and(|v| !is_weight_copy(v))
+            };
             if !keep && (chosen.is_some() || !named.contains(path)) {
                 out.insert(path, LeftOutReason::Variant);
             }
@@ -600,7 +670,9 @@ fn other_variants<'a>(
 /// It loads each component from its own folder, or from the repository root
 /// when the component has none there; root single-file checkpoints and
 /// folders the pipeline does not name are not read. A component folder with
-/// no weight name we know is kept whole.
+/// no weight name we know is kept whole; one with both, such as the
+/// `text_encoder/` of `Lightricks/LTX-2`, is read by the name the component's
+/// library uses.
 fn outside_pipeline<'a>(
     listing: &[(String, Option<u64>)],
     files: &[Entry<'a>],
@@ -616,6 +688,18 @@ fn outside_pipeline<'a>(
         // BORROW: explicit .as_str() instead of Deref coercion
         .any(|c| c.has_weights && !folders.contains(c.name.as_str()));
     let with_weights = folders_with_weights(files);
+    // The weight name to read in each folder that has it.
+    let stems: HashMap<&str, &str> = pipeline
+        .components
+        .iter()
+        // BORROW: explicit .as_str() instead of Deref coercion
+        .filter_map(|c| Some((c.name.as_str(), c.stem?)))
+        .filter(|(dir, stem)| {
+            files
+                .iter()
+                .any(|f| f.dir == *dir && f.weight.is_some_and(|w| w.stem == *stem))
+        })
+        .collect();
     files
         .iter()
         .filter(|f| {
@@ -625,11 +709,13 @@ fn outside_pipeline<'a>(
             } else if !pipeline.names(top) {
                 false
             } else if with_weights.contains(top) {
-                f.dir == top && f.weight.is_some()
+                f.dir == top
+                    && f.weight
+                        .is_some_and(|w| stems.get(top).is_none_or(|stem| w.stem == *stem))
             } else {
                 true
             };
-            !read || pipeline.ignore_files.iter().any(|i| i == f.path)
+            !read
         })
         .map(|f| (f.path, LeftOutReason::NotInPipeline))
         .collect()
@@ -730,7 +816,9 @@ mod tests {
         entries.push(r#""scheduler":["diffusers","EulerDiscreteScheduler"]"#.to_owned());
         entries.push(r#""tokenizer":["transformers","CLIPTokenizer"]"#.to_owned());
         entries.push(r#""_class_name":"SomePipeline""#.to_owned());
-        Pipeline::parse(&format!("{{{}}}", entries.join(",")), "org/model").unwrap()
+        Pipeline::parse(&format!("{{{}}}", entries.join(",")), "org/model")
+            .unwrap()
+            .unwrap()
     }
 
     /// Selects with no index file read.
@@ -886,6 +974,137 @@ mod tests {
                 "transformer/sub/part_b.safetensors",
                 "vae/diffusion_pytorch_model.safetensors",
             ]
+        );
+    }
+
+    #[test]
+    fn a_model_index_of_another_project_is_not_a_pipeline() {
+        for content in [
+            // `meituan-longcat/LongCat-Video`
+            r#"{"model_name": "LongCat-Video"}"#,
+            // `GensPI/Vidu-S3`
+            r#"{"_class_name": "P", "components":
+                {"lightvae": {"subfolder": "lightvae", "filename": "decoder.safetensors"}}}"#,
+            // `LongCat-Video-Avatar-1.5`: `diffusers` needs a `_class_name`
+            r#"{"vae": ["diffusers", "AutoencoderKLWan"]}"#,
+            "{}",
+        ] {
+            assert_eq!(Pipeline::parse(content, "org/model").unwrap(), None);
+        }
+        // A custom pipeline's class is an array.
+        let custom = r#"{"_class_name": ["pipeline", "P"], "vae": ["diffusers", "V"]}"#;
+        let custom = Pipeline::parse(custom, "org/model").unwrap().unwrap();
+        assert_eq!(custom.components.len(), 1);
+    }
+
+    #[test]
+    fn a_variant_that_is_not_a_precision_is_kept() {
+        for copy in [
+            "fp16", "FP16", "fp32", "bf16", "int8", "nf4", "8bit", "non_ema", "ema",
+        ] {
+            assert!(is_weight_copy(copy), "{copy}");
+        }
+        for part in ["mtp", "visual", "talker", "fp", "bit", "internal", "00001"] {
+            assert!(!is_weight_copy(part), "{part}");
+        }
+        let files = [
+            ("model.safetensors", 9),
+            ("model.fp16.safetensors", 4),
+            ("model.mtp.safetensors", 1),
+        ];
+        for s in [select_plain(&files, None), download(&files, None, None)] {
+            assert_eq!(
+                left_out(&s),
+                [("model.fp16.safetensors", LeftOutReason::Variant)]
+            );
+        }
+        let s = download(&files, None, Some("fp16"));
+        assert_eq!(
+            left_out(&s),
+            [("model.safetensors", LeftOutReason::Variant)]
+        );
+        // Asked for by name, it replaces the plain file, as in `diffusers`.
+        let s = download(&files, None, Some("mtp"));
+        assert_eq!(s.kept, ["model.mtp.safetensors"]);
+    }
+
+    #[test]
+    fn an_index_decides_for_a_variant_that_is_not_a_precision() {
+        let files = [
+            ("talker/model-00001-of-00001.safetensors", 9),
+            ("talker/model.extra.safetensors", 1),
+            ("talker/model.safetensors.index.json", 1),
+        ];
+        let index = "talker/model.safetensors.index.json";
+        assert_eq!(index_files_needed(&listing(&files), None), [index]);
+        let both = [
+            "model-00001-of-00001.safetensors",
+            "model.extra.safetensors",
+        ];
+        let s = select(&listing(&files), &index_facts(index, &both)).unwrap();
+        assert_eq!(left_out(&s), []);
+        let s = select(&listing(&files), &index_facts(index, &both[..1])).unwrap();
+        assert_eq!(
+            left_out(&s),
+            [("talker/model.extra.safetensors", LeftOutReason::NotInIndex)]
+        );
+    }
+
+    #[test]
+    fn a_component_with_both_weight_names_is_read_once() {
+        // `Lightricks/LTX-2`: its text encoder is a `transformers` model.
+        let files = [
+            ("text_encoder/diffusion_pytorch_model.safetensors", 5),
+            ("text_encoder/model.safetensors", 5),
+            ("vae/diffusion_pytorch_model.safetensors", 1),
+            ("vae/model.safetensors", 1),
+            ("extra/diffusion_pytorch_model.safetensors", 1),
+            ("extra/model.safetensors", 1),
+        ];
+        let content = r#"{"_class_name": "P", "text_encoder": ["transformers", "Gemma3"],
+            "vae": ["diffusers", "V"], "extra": ["pipeline_x", "E"]}"#;
+        let pipe = Pipeline::parse(content, "org/model").unwrap().unwrap();
+        // `diffusers` downloads both names.
+        assert_eq!(left_out(&download(&files, Some(&pipe), None)), []);
+        let facts = Facts {
+            pipeline: Some(pipe),
+            ..Facts::default()
+        };
+        let s = select(&listing(&files), &facts).unwrap();
+        assert_eq!(
+            s.kept,
+            [
+                "extra/diffusion_pytorch_model.safetensors",
+                "extra/model.safetensors",
+                "text_encoder/model.safetensors",
+                "vae/diffusion_pytorch_model.safetensors",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_ignored_file_does_not_hide_its_variant() {
+        let plain = "unet/diffusion_pytorch_model.safetensors";
+        let half = "unet/diffusion_pytorch_model.fp16.safetensors";
+        let content = format!(
+            r#"{{"_class_name": "P", "unet": ["diffusers", "U"], "vae": ["diffusers", "V"],
+                "_ignore_files": ["{plain}"]}}"#
+        );
+        let pipe = Pipeline::parse(&content, "org/model").unwrap().unwrap();
+        let files = [
+            (plain, 2),
+            (half, 1),
+            ("vae/diffusion_pytorch_model.safetensors", 1),
+        ];
+        let expected = [(plain, LeftOutReason::NotInPipeline)];
+        assert_eq!(left_out(&download(&files, Some(&pipe), None)), expected);
+        let facts = Facts {
+            pipeline: Some(pipe),
+            ..Facts::default()
+        };
+        assert_eq!(
+            left_out(&select(&listing(&files), &facts).unwrap()),
+            expected
         );
     }
 
@@ -1415,6 +1634,7 @@ mod tests {
                 "scheduler":["diffusers","PNDMScheduler"]}"#,
             "org/model",
         )
+        .unwrap()
         .unwrap();
         let got: Vec<(&str, bool)> = p
             .components

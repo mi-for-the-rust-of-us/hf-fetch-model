@@ -3610,6 +3610,39 @@ fn stage_pipeline_repo(hf_home: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[test]
+fn inspect_cached_reads_a_pipeline_that_has_a_root_index_whole() {
+    // The `nvidia/Cosmos3` layout: the root index names the transformer's
+    // shard, and `vae/` is a component beside it.
+    let dir = temp_hf_home();
+    let snapshot = stage_pipeline_repo(dir.path());
+    std::fs::write(
+        snapshot.join("model_index.json"),
+        br#"{"_class_name":"P","transformer":["diffusers","T"],"unet":["diffusers","U"]}"#,
+    )
+    .expect("write pipeline index");
+    std::fs::write(
+        snapshot.join("model-00001-of-00001.safetensors"),
+        safetensors_named("root"),
+    )
+    .expect("write root shard");
+    std::fs::write(
+        snapshot.join("model.safetensors.index.json"),
+        br#"{"weight_map":{"root":"model-00001-of-00001.safetensors"}}"#,
+    )
+    .expect("write root index");
+    let (stdout, stderr, success) =
+        run(hf_fm()
+            .env("HF_HOME", dir.path())
+            .args(["inspect", "test-org/pipe", "--cached"]));
+    assert!(success, "inspect should succeed: {stderr}");
+    assert!(
+        stdout.contains("unet/diffusion_pytorch_model.safetensors")
+            && stdout.contains("model-00001-of-00001.safetensors"),
+        "both components should be read, got:\n{stdout}"
+    );
+}
+
+#[test]
 fn inspect_cached_pipeline_names_each_reason() {
     let dir = temp_hf_home();
     let snapshot = stage_pipeline_repo(dir.path());

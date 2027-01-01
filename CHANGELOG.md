@@ -41,10 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **`--preset safetensors`, and `Filter::safetensors()` in the library, no
-  longer download the same weights twice.** They leave out, and the CLI
-  names on stderr:
-  - a precision variant beside its plain file (or the plain file, with
-    `--variant`);
+  longer download the second copies they can recognise.** They leave out,
+  and the CLI names on stderr:
+  - another precision (`fp16`, `bf16`, `8bit`, `non_ema` and the like)
+    beside its plain file, or the plain file with `--variant`;
   - in a `diffusers` pipeline, files without a standard weight name, such as
     the single-file checkpoints at the root, which `diffusers` does not
     download either;
@@ -61,8 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`status` judges a preset download by what it selected.** A file
   `--preset safetensors` left out is `excluded`, not `missing`, and after
   `--variant fp16` the plain files are the excluded ones. The `--filter` and
-  `--exclude` of the download, which the sidecar has recorded since v0.10.3,
-  now count as well. `list-files --preset safetensors` lists the same files
+  `--exclude` given with the preset, which the sidecar has recorded since
+  v0.10.3, now count as well. If the recorded variant is not in the revision
+  asked about, a note says so and the plain files are compared. `list-files --preset safetensors` lists the same files
   the download would fetch, and names the others on stderr.
 - **The lockfile moves the HTTP and TLS stack to its current releases:**
   `reqwest` 0.13.6, `aws-lc-rs` 1.20.0 and `aws-lc-sys` 0.48.0. The
@@ -87,6 +88,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     matches the root weights' is a second copy, even without an index.
 
   Each file left out is named on stderr with the reason.
+- **Plain `inspect <repo>` no longer shows one component of a pipeline as
+  the whole repo.** When a pipeline also has a root shard index, as the
+  `nvidia/Cosmos3` repos do, it printed that index alone and missed the
+  `vae/`. It now reads the components `model_index.json`
+  names, as `--dtypes` does.
 - **`diff` and `inspect --tree` no longer lose tensors when two components
   of a pipeline use the same names.** SDXL's two text encoders share 196
   names, so `diff` compared 2,445 of its 2,641 tensors and the tree showed

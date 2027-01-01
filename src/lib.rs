@@ -786,10 +786,13 @@ pub fn download_files_with_config_blocking(
 
 /// Downloads files according to an existing [`DownloadPlan`].
 ///
-/// Only uncached files in the plan are downloaded. The `config` controls
-/// authentication, progress, timeouts, and performance settings.
-/// Use [`DownloadPlan::recommended_config()`] to compute an optimized config,
-/// or override specific fields via [`DownloadPlan::recommended_config_builder()`].
+/// A plan with nothing left to download returns at once. Otherwise this is
+/// [`download_with_config()`]: `config`, not the plan, decides which files are
+/// fetched, so give it the filters the plan was made with.
+///
+/// [`DownloadPlan::recommended_config()`] has no filters and fetches the
+/// whole repository, files the plan leaves out included. Add yours through
+/// [`DownloadPlan::recommended_config_builder()`].
 ///
 /// # Errors
 ///

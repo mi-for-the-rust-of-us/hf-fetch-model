@@ -123,10 +123,10 @@ warning: --filter "*.json" is redundant with --preset safetensors
 
 ### What `--preset safetensors` leaves out
 
-Many repos hold the same weights more than once. Since v0.14.4 the preset downloads one copy, and names on stderr what it leaves out:
+Many repos hold the same weights more than once. Since v0.14.4 the preset leaves out the copies it can recognise, and names them on stderr:
 
-- **Another precision.** `model.fp16.safetensors` beside `model.safetensors`, in the same folder. `--variant fp16` takes that file and leaves the plain one.
-- **What a `diffusers` pipeline does not use.** In a repo with a `model_index.json`, the files without a standard weight name (`model*`, `diffusion_pytorch_model*`), such as the single-file checkpoints at the root. `diffusers` does not download them either. A component folder that holds only other names is kept whole.
+- **Another precision.** `model.fp16.safetensors` beside `model.safetensors`, in the same folder; also `fp32`, `bf16`, `8bit`, `non_ema` and the like, but not a word that could name a part of the model, such as `mtp`. `--variant fp16` takes that file and leaves the plain one.
+- **What a `diffusers` pipeline does not use.** In a repo whose `model_index.json` names components, the files without a standard weight name (`model*`, `diffusion_pytorch_model*`), such as the single-file checkpoints at the root. `diffusers` does not download them either. A component folder that holds only other names is kept whole.
 - **A second copy of the root weights.** A root `consolidated*.safetensors`, or the `original/` folder, when its total size is within 1% of the root weights'.
 
 ```sh
@@ -261,7 +261,7 @@ A repo-level read of `.safetensors` (`inspect <repo>`, `diff`, and `quants`'s sa
 - in a `diffusers` pipeline, every file outside the components `model_index.json` names (v0.14.4). SDXL base 1.0 reads as 12.92 GiB, not 32.82;
 - a second copy of the root weights with no index to say so, recognised by name and size (v0.14.4).
 
-A rule that would leave nothing to read does not apply. A report is narrower than a [download](#what---preset-safetensors-leaves-out): SDXL's `vae_1_0/` is downloaded, as `diffusers` does, but no pipeline loads it, so `inspect` leaves it out.
+A rule that would leave nothing to read does not apply. Without `--variant` or another option, `inspect <repo>` on a sharded repo prints its shard index as it is, with no header read and no note. A report is narrower than a [download](#what---preset-safetensors-leaves-out): SDXL's `vae_1_0/` is downloaded, as `diffusers` does, but no pipeline loads it, so `inspect` leaves it out.
 
 With `--json`, every output that is an object lists them in `left_out` (filename, size, and a `reason`: `not_in_index`, `variant`, `not_in_pipeline` or `second_copy`): `--dtypes`, `--tree`, `--group-by`, `--check-gpu`, and `diff`, which has one list per side (`left_out.a`, `left_out.b`). Plain `inspect <repo> --json` is an array of files, which has no room for them: there, read stderr.
 

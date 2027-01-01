@@ -1,6 +1,6 @@
 # Architecture
 
-<!-- Last updated: 2026-12-19, hf-fm v0.14.1 (the stack names the TLS: rustls, post-quantum hybrid first); before that, 2026-12-07, hf-fm v0.14.0 (cache move --relink and links that name the volume: cache/relocate/relink.rs and cache/relocate/volume.rs); before that, 2026-10-12, hf-fm v0.12.3 (lib.rs re-exports the inspect entry points; inspect's _with_config twins; http_range as the substrate) -->
+<!-- Last updated: 2027-01-01, hf-fm v0.14.4 (select.rs: which weight files a report reads and a preset downloads); before that, 2026-12-19, hf-fm v0.14.1 (the stack names the TLS: rustls, post-quantum hybrid first); before that, 2026-12-07, hf-fm v0.14.0 (cache move --relink and links that name the volume: cache/relocate/relink.rs and cache/relocate/volume.rs); before that, 2026-10-12, hf-fm v0.12.3 (lib.rs re-exports the inspect entry points; inspect's _with_config twins; http_range as the substrate) -->
 
 ## Stack
 

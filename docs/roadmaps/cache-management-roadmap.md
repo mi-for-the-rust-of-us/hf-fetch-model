@@ -1342,7 +1342,27 @@ FLUX.1-schnell is checked too: with a token that has access, 31.40 GiB; without 
 
 **Process.** Run with the `plan-in-a-pr` skill, as v0.14.3 was not: this section is the first commit of a pull request from the `plan/v0.14.4` branch, with one commit per planned step and a fresh-eyes consistency pass as its own commit. The maintainer merges, tags and approves the publish job.
 
-**Status: planned**, for release the weekend of 2027-01-02.
+#### As implemented
+
+The plan held, with these differences:
+
+- **One commit more: tensor names shared by two components.** `diff` and `inspect --tree` keyed tensors by name alone, so SDXL's two text encoders hid 196 of its 2,641 tensors. Folders that share names now put theirs in front. Found while checking commit 4, and fixed right after it.
+- **The documentation commits landed in the order 10, 9, 8.** `DetailedPlan` also carries `pipeline_unread`, the reason a `model_index.json` could not be read.
+- **The README's `list-files` and dry-run examples were not real output,** and now are.
+
+**The review** (commit 11, by a fresh subagent with the `diffusers` and `transformers` sources as the reference) found five defects, all fixed in that commit:
+
+1. **A `model_index.json` that is not a `diffusers` one still made the repo a pipeline,** so the preset left out real files: two LoRAs of `meituan-longcat/LongCat-Video`, and the decoder of `GensPI/Vidu-S3`. Eight of the sampled repos have such a file. A pipeline now needs a `_class_name` and at least one component. The probe missed this: it counted the files left out of pipelines as correct because `diffusers` would not fetch them, and never asked whether `diffusers` could load the repo at all.
+2. **Any word between the dots counted as a variant,** so a `model.mtp.safetensors` would have been left out. Only precisions and `EMA` names do now. No sampled repo had such a file.
+3. **A component folder with both weight names was counted twice in reports** (`Lightricks/LTX-2`'s `text_encoder/`). The component's library now says which one is read.
+4. **Plain `inspect` printed the root shard index of a pipeline as the whole repo** (`nvidia/Cosmos3-Edge`, without its `vae/`). Older than this release.
+5. **A variant recorded by a download made `status` fail** on a revision without it. It is now a note.
+
+Smaller findings were fixed too, in the help, the docs and the annotations, with three left as they are: the `pytorch_model` and `weights` prefixes, which `diffusers` accepts but no sampled pipeline uses for `.safetensors`; a single file beside its own shards, which is still downloaded in both forms, since the names do not say they match; and `transformers` trying `model.safetensors` before the index, which changes which copy a report reads, not the count. `status` and `list-files` with the preset, and the second listing a download requests for sizes, have no offline test of their own: they go through the same `choose_files` as the plan, which has, and were run against the Hub.
+
+**Against `diffusers` 0.44.0,** the preset's file selection was compared repo by repo: 89 plain pipelines and 57 variants, 146 of 146 identical, run again after the fixes. Repos `diffusers` refuses are not in the count. The Hub table above came out as expected. FLUX.1-schnell was checked without a token only: a note, and no failure.
+
+**Status: implemented** on 2027-01-01, for release the weekend of 2027-01-02.
 
 ---
 

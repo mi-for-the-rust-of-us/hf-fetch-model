@@ -236,7 +236,12 @@ impl DownloadPlan {
 ///
 /// # Errors
 ///
-/// As [`download_plan_detailed()`].
+/// Returns [`FetchError::Http`] if a `HuggingFace` request fails.
+/// Returns [`FetchError::RepoNotFound`] if the repository does not exist.
+/// Returns [`FetchError::Io`] if the cache directory cannot be resolved, or
+/// a cached `model_index.json` cannot be read.
+/// Returns [`FetchError::InvalidArgument`] if `config` follows the loader and
+/// asks for a variant no file has.
 pub async fn download_plan(
     repo_id: &str,
     config: &FetchConfig,

@@ -384,9 +384,9 @@ See also: hf-fm list-families, hf-fm discover")]
         /// Authentication token (default: `HF_TOKEN`, else the token file `hf auth login` writes).
         #[arg(long)]
         token: Option<String>,
-        /// Re-evaluate which remote files are deliberate skips. Files not
-        /// matching this preset's glob list are reported as `excluded`
-        /// instead of `MISSING`. Overrides any value persisted by
+        /// Re-evaluate which remote files are deliberate skips. Files this
+        /// preset would not download are reported as `excluded` instead of
+        /// `MISSING`. Overrides any value persisted by
         /// `download --preset` in the per-repo `.hf-fm-snapshot.json` sidecar.
         #[arg(long, value_enum)]
         preset: Option<Preset>,
@@ -1643,6 +1643,7 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
 
     if args.variant.is_some() && !matches!(args.preset, Some(Preset::Safetensors)) {
         return Err(FetchError::InvalidArgument(
+            // BORROW: explicit .to_owned() for &str → owned String
             "--variant needs --preset safetensors".to_owned(),
         ));
     }
@@ -8376,6 +8377,7 @@ fn folder_of(filename: &str) -> &str {
 fn folders_sharing_names(files: &[(String, inspect::SafetensorsHeaderInfo)]) -> BTreeSet<String> {
     let mut first_folder: HashMap<&str, &str> = HashMap::new();
     let mut shared = BTreeSet::new();
+    // EXPLICIT: each name is compared with the first folder seen so far
     for (filename, info) in files {
         let folder = folder_of(filename);
         for t in &info.tensors {
@@ -8396,6 +8398,7 @@ fn folders_sharing_names(files: &[(String, inspect::SafetensorsHeaderInfo)]) -> 
 fn files_sharing_names(files: &[(String, inspect::SafetensorsHeaderInfo)]) -> BTreeSet<String> {
     let mut first_file: HashMap<(&str, &str), &str> = HashMap::new();
     let mut shared = BTreeSet::new();
+    // EXPLICIT: each name is compared with the first file seen so far
     for (filename, info) in files {
         for t in &info.tensors {
             let first = *first_file
@@ -8435,6 +8438,7 @@ fn tensors_by_name(
 ) -> HashMap<String, inspect::TensorInfo> {
     let mut tensors = HashMap::new();
     let mut replaced = 0usize;
+    // EXPLICIT: counts the insertions that replace an earlier tensor
     for (filename, info) in files {
         let folder = folder_of(&filename);
         let place = if qualified.contains(folder) {
@@ -11936,6 +11940,7 @@ fn run_inspect_repo(
     if cached {
         // Cache-only: try shard index first, then walk snapshot.
         if use_shard_fast_path
+            && !is_cached_file(repo_id, revision, "model_index.json")
             && let Some(index) = inspect::fetch_shard_index_cached(repo_id, revision)?
         {
             print_shard_index_summary(repo_id, &index, filter);
@@ -11999,7 +12004,10 @@ fn run_inspect_repo(
             revision,
         ))?;
 
-        if let Some(index) = shard_index {
+        // BORROW: explicit .as_deref() for Option<String> → Option<&str>
+        if let Some(index) = shard_index
+            && !rt.block_on(has_model_index(repo_id, revision, token.as_deref()))
+        {
             print_shard_index_summary(repo_id, &index, filter);
             print_adapter_config_if_present(repo_id, revision, token.as_deref(), false, json);
             return Ok(());
@@ -12057,6 +12065,34 @@ fn run_inspect_repo(
     print_multi_file_summary(repo_id, source_label.as_str(), &mapped, filter);
     print_adapter_config_if_present(repo_id, revision, token.as_deref(), false, false);
     Ok(())
+}
+
+/// Whether `filename` is in the local cache for this revision.
+fn is_cached_file(repo_id: &str, revision: Option<&str>, filename: &str) -> bool {
+    inspect::resolve_cached_path(repo_id, revision.unwrap_or("main"), filename).is_some()
+}
+
+/// Whether a repo with a root shard index has a `model_index.json` too: that
+/// index names one component's shards, not the whole pipeline (the
+/// `nvidia/Cosmos3` repos).
+///
+/// When the shard index came from the cache, the cache answers, so a cached
+/// repo is still summarised without a request. A listing that fails answers
+/// no, for the index is already in hand.
+async fn has_model_index(repo_id: &str, revision: Option<&str>, token: Option<&str>) -> bool {
+    const NAME: &str = "model_index.json";
+    if is_cached_file(repo_id, revision, NAME) {
+        return true;
+    }
+    if is_cached_file(repo_id, revision, "model.safetensors.index.json") {
+        return false;
+    }
+    let Ok(client) = hf_fetch_model::build_client(token) else {
+        return false;
+    };
+    repo::list_repo_files_with_metadata(repo_id, token, revision, &client)
+        .await
+        .is_ok_and(|files| files.iter().any(|f| f.filename == NAME))
 }
 
 /// Flattens tensors across every shard of a sharded repo and dispatches to
@@ -13003,6 +13039,7 @@ fn print_multi_file_json_with_gpu_check(
             .map_err(|e| FetchError::Http(format!("failed to serialize JSON: {e}")))?,
     );
     top.insert(
+        // BORROW: explicit .to_owned() for &str → owned String key
         "left_out".to_owned(),
         serde_json::to_value(left_out)
             .map_err(|e| FetchError::Http(format!("failed to serialize JSON: {e}")))?,
@@ -13151,6 +13188,7 @@ fn print_multi_file_summary(
 ///
 /// The sidecar's `--variant`, `--filter` and `--exclude` belong to the
 /// download that wrote it, so they count only when its preset is the one used.
+/// `with_variant` is `false` to ignore the recorded variant.
 ///
 /// # Errors
 ///
@@ -13162,6 +13200,7 @@ fn status_config(
     revision: Option<&str>,
     token: Option<&str>,
     preset: Option<&Preset>,
+    with_variant: bool,
 ) -> Result<Option<FetchConfig>, FetchError> {
     let sidecar = cache::read_snapshot(repo_dir)?;
     let recorded = sidecar
@@ -13185,7 +13224,7 @@ fn status_config(
         for pattern in &sidecar.exclude {
             builder = builder.exclude(pattern);
         }
-        if let Some(variant) = cache::read_snapshot_variant(repo_dir)? {
+        if with_variant && let Some(variant) = cache::read_snapshot_variant(repo_dir)? {
             builder = builder.variant(&variant);
         }
     }
@@ -13223,8 +13262,27 @@ fn run_status(
     if cache::relocated_target_missing(&repo_dir) {
         return Err(unreadable_repo_error(repo_id, &repo_dir));
     }
-    let status = match status_config(&repo_dir, revision, token.as_deref(), preset)? {
-        Some(config) => rt.block_on(cache::repo_status_with_config(repo_id, &config))?,
+    // BORROW: explicit .as_deref() for Option<String> → Option<&str>
+    let config =
+        |with_variant| status_config(&repo_dir, revision, token.as_deref(), preset, with_variant);
+    let status = match config(true)? {
+        Some(recorded) => {
+            let status = rt.block_on(cache::repo_status_with_config(repo_id, &recorded));
+            // The variant comes from the download that wrote the sidecar, not
+            // from this command: its absence is news, not an error.
+            if let Err(FetchError::InvalidArgument(reason)) = &status
+                && recorded.variant().is_some()
+                && let Some(plain) = config(false)?
+            {
+                eprintln!(
+                    "Note: {reason}; the last download asked for it, so this compares \
+                     with the plain files instead"
+                );
+                rt.block_on(cache::repo_status_with_config(repo_id, &plain))?
+            } else {
+                status?
+            }
+        }
         // BORROW: explicit .as_deref() for Option<String> → Option<&str>
         None => rt.block_on(cache::repo_status(
             repo_id,
@@ -17028,7 +17086,7 @@ More content.
     #[test]
     fn status_compares_with_the_download_the_sidecar_recorded() {
         let dir = tempfile::tempdir().unwrap();
-        let config = |preset| status_config(dir.path(), Some("v1"), None, preset).unwrap();
+        let config = |preset| status_config(dir.path(), Some("v1"), None, preset, true).unwrap();
         assert!(config(None).is_none(), "no preset anywhere");
         assert!(config(Some(&Preset::Gguf)).is_some());
 
@@ -17048,6 +17106,10 @@ More content.
         }
         let other = config(Some(&Preset::Gguf)).unwrap();
         assert_eq!(other.variant(), None, "recorded for another preset");
+        let plain = status_config(dir.path(), None, None, None, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plain.variant(), None, "asked to ignore it");
 
         cache::write_snapshot(dir.path(), &snapshot("from-the-future")).unwrap();
         assert!(config(None).is_none(), "an unknown preset says nothing");

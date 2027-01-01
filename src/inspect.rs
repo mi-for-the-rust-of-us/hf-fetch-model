@@ -1910,7 +1910,7 @@ async fn pipeline_from_hub(
     )
     .await
     {
-        Ok(JsonFetch::Found(pipeline)) => found.index = Some(pipeline),
+        Ok(JsonFetch::Found(pipeline)) => found.index = pipeline,
         // EXPLICIT: gone since the listing; not a pipeline any more
         Ok(JsonFetch::Absent) => {}
         Ok(JsonFetch::Refused(status)) if matches!(status.as_u16(), 401 | 403) => {
@@ -2466,7 +2466,7 @@ fn select_from_cache(
     let mut pipeline_unread = None;
     if let Some(path) = paths.get(select::PIPELINE_INDEX_FILENAME) {
         match Pipeline::parse(&read(path)?, repo_id) {
-            Ok(pipeline) => facts.pipeline = Some(pipeline),
+            Ok(pipeline) => facts.pipeline = pipeline,
             Err(FetchError::SafetensorsHeader { reason, .. }) => pipeline_unread = Some(reason),
             Err(e) => return Err(e),
         }
