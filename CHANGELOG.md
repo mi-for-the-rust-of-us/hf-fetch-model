@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`docs/rust-ecosystem-comparison.md` re-surveyed for January 2027, at
+  v0.14.4.** Three claims of uniqueness are narrower: deduplicating the
+  cache (`pirateface-rs` does it on Linux and macOS, for another kind of
+  duplicate), gathering quantized siblings (`loadmaster`'s unreleased
+  0.4.0), and remote inspection (`xpeek` 0.3). New: how each tool decides
+  which files are the model, and which TLS stacks can offer a post-quantum
+  key exchange, in the light of the NSA's December 2026 advisory. The FAQ's
+  summary follows.
+
 ## [0.14.4] — Each model downloaded and counted once
 
 ### Added

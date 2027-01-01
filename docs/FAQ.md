@@ -111,14 +111,14 @@ Reach for `safetensors_explorer` when you want to sit at a TUI and explore a mod
 
 ### How does it compare with other Rust tools such as `xpeek`, `loadmaster`, `sift` or `llmfit`?
 
-Several Rust tools now do part of what hf-fm does, and a few do it better on their own axis. The [ecosystem survey](rust-ecosystem-comparison.md) scores 30-odd of them on hf-fm's 14 capability areas and is re-checked at each survey date; in short, as of December 2026:
+Several Rust tools now do part of what hf-fm does, and a few do it better on their own axis. The [ecosystem survey](rust-ecosystem-comparison.md) scores 30-odd of them on hf-fm's 14 capability areas and is re-checked at each survey date; in short, as of January 2027:
 
-- [`xpeek`](https://github.com/samehaisaa/xpeek) reads safetensors, GGUF and PyTorch headers over HTTP Range too, diffs two Hub repos remotely (across formats, and on tensor values), and gives a pickle load-safety verdict (`xpeek check`), which hf-fm does not.
-- [`loadmaster`](https://github.com/bercaakbayir/loadmaster) plans GPU fit from real GGUF and safetensors headers, including MLA attention (which `--check-gpu` skips), `--n-cpu-moe` offload and a split across several GPUs, and prints the `llama-server` command to run.
+- [`xpeek`](https://github.com/samehaisaa/xpeek) reads safetensors, GGUF and PyTorch headers over HTTP Range too, diffs two Hub repos remotely (across formats, and on tensor values, a model against its quantized GGUF included), and gives a pickle load-safety verdict (`xpeek check`), which hf-fm does not.
+- [`loadmaster`](https://github.com/bercaakbayir/loadmaster) plans GPU fit from real GGUF and safetensors headers, including MLA attention (which `--check-gpu` skips), `--n-cpu-moe` offload and a split across several GPUs, and prints the `llama-server` command to run. Its next version, 0.4.0, also downloads GGUFs into the HuggingFace cache and hard-links duplicates across stores.
 - [`sift`](https://github.com/maxgfr/sift) ranks a repo's quants from their real headers, on quality, with a speed estimate; it fits them against host memory, not VRAM.
 - [`llmfit`](https://github.com/AlexsJones/llmfit), by far the most used, answers "which models fit this machine?" from a catalog, across GPU vendors and machines.
 
-None of them downloads into or manages the HuggingFace cache. What hf-fm alone offers is that side: SHA-256 verification against the Hub, `gc`, and the disk work above (duplicates, `cache dedupe`, `cache move`, links that do not resolve), together with `quants`, which gathers a model's quantized siblings across repos, and the same functions as a documented library. Pick the tool for the question: hf-fm when the question is about an HF repo and the cache it lands in, one of these when it is about one file, one launch, or one machine.
+What hf-fm alone offers is mostly on the side of the HuggingFace cache: moving a repo to another disk (`cache move`), reclaiming the second copies Windows leaves (`cache dedupe`), naming a repo whose link leads nowhere, and an accounting of every byte (`du`). It also combines SHA-256 verification against the Hub, `gc`, and `quants`, which gathers a model's quantized siblings across repos, with the same functions as a documented library. Pick the tool for the question: hf-fm when the question is about an HF repo and the cache it lands in, one of these when it is about one file, one launch, or one machine.
 
 ### Why the two binary names, `hf-fetch-model` and `hf-fm`?
 
