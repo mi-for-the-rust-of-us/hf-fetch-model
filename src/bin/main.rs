@@ -25,8 +25,8 @@ use hf_fetch_model::peek;
 use hf_fetch_model::progress::IndicatifProgress;
 use hf_fetch_model::repo;
 use hf_fetch_model::{
-    DownloadPlan, FetchConfig, FetchConfigBuilder, FetchError, Filter, HttpRangeReader, RangeStats,
-    compile_glob_patterns, file_matches, has_glob_chars,
+    DetailedPlan, DownloadPlan, FetchConfig, FetchConfigBuilder, FetchError, Filter,
+    HttpRangeReader, RangeStats, compile_glob_patterns, file_matches, has_glob_chars,
 };
 
 #[path = "../format.rs"]
@@ -107,8 +107,20 @@ struct DownloadArgs {
     exclude: Vec<String>,
 
     /// Filter preset.
+    ///
+    /// `safetensors` also leaves out the `.safetensors` files that repeat the
+    /// model (another precision, a second copy) or that its pipeline does not
+    /// use, and names them; `--filter "*.safetensors"` brings them back.
     #[arg(long, value_enum)]
     preset: Option<Preset>,
+
+    /// Download this precision variant of the weights, such as `fp16`, where the repo has it.
+    ///
+    /// For `--preset safetensors`. As in `diffusers`, a folder without the
+    /// variant keeps its plain file and is named on stderr; a repo with no
+    /// such file at all is an error.
+    #[arg(long, value_name = "NAME", requires = "preset")]
+    variant: Option<String>,
 
     /// Output directory (default: HF cache).
     #[arg(long)]
@@ -1629,6 +1641,12 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
         )));
     }
 
+    if args.variant.is_some() && !matches!(args.preset, Some(Preset::Safetensors)) {
+        return Err(FetchError::InvalidArgument(
+            "--variant needs --preset safetensors".to_owned(),
+        ));
+    }
+
     if dry_run {
         return run_dry_run(repo_id, &args);
     }
@@ -1643,14 +1661,7 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
     let flat_target = if flat { args.output_dir.clone() } else { None };
 
     // Build FetchConfig from CLI args.
-    let mut builder = match args.preset {
-        Some(Preset::Safetensors) => Filter::safetensors(),
-        Some(Preset::Gguf) => Filter::gguf(),
-        Some(Preset::Npz) => Filter::npz(),
-        Some(Preset::Pth) => Filter::pth(),
-        Some(Preset::ConfigOnly) => Filter::config_only(),
-        None => FetchConfig::builder(),
-    };
+    let mut builder = preset_builder(args.preset.as_ref());
 
     if let Some(ref preset) = args.preset {
         warn_redundant_filters(preset, &args.filter);
@@ -1658,6 +1669,9 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
 
     if let Some(rev) = args.revision.as_deref() {
         builder = builder.revision(rev);
+    }
+    if let Some(variant) = args.variant.as_deref() {
+        builder = builder.variant(variant);
     }
     // Without --token, the library resolves `HF_TOKEN` or the token file
     // itself, honouring `HF_HUB_DISABLE_IMPLICIT_TOKEN` (see `auth`).
@@ -1708,6 +1722,17 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
         source: e,
     })?;
 
+    // The download itself reports only progress, so what the preset leaves out
+    // is named here, before it starts.
+    if matches!(args.preset, Some(Preset::Safetensors)) {
+        let detailed = rt.block_on(hf_fetch_model::download_plan_detailed(
+            // BORROW: explicit .as_str() instead of Deref coercion
+            repo_id.as_str(),
+            &config,
+        ))?;
+        print_plan_notes(&detailed);
+    }
+
     let start = Instant::now();
 
     if flat {
@@ -1724,6 +1749,7 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
         if let Err(e) = write_download_snapshot(
             repo_id_for_snapshot.as_str(), // BORROW: explicit .as_str()
             args.preset.as_ref(),
+            args.variant.as_deref(), // BORROW: explicit .as_deref()
             &args.filter,
             &args.exclude,
             args.revision.as_deref(), // BORROW: explicit .as_deref()
@@ -1763,6 +1789,7 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
         if let Err(e) = write_download_snapshot(
             repo_id_for_snapshot.as_str(), // BORROW: explicit .as_str()
             args.preset.as_ref(),
+            args.variant.as_deref(), // BORROW: explicit .as_deref()
             &args.filter,
             &args.exclude,
             args.revision.as_deref(), // BORROW: explicit .as_deref()
@@ -1780,13 +1807,40 @@ fn run_download(args: DownloadArgs) -> Result<(), FetchError> {
     Ok(())
 }
 
+/// The library's builder for `preset`, or a plain one.
+fn preset_builder(preset: Option<&Preset>) -> FetchConfigBuilder {
+    match preset {
+        Some(Preset::Safetensors) => Filter::safetensors(),
+        Some(Preset::Gguf) => Filter::gguf(),
+        Some(Preset::Npz) => Filter::npz(),
+        Some(Preset::Pth) => Filter::pth(),
+        Some(Preset::ConfigOnly) => Filter::config_only(),
+        None => FetchConfig::builder(),
+    }
+}
+
+/// Names, on stderr, the `.safetensors` files a download leaves out, and how
+/// to get them all.
+fn print_plan_notes(detailed: &DetailedPlan) {
+    print_left_out(
+        None,
+        &detailed.left_out,
+        detailed.pipeline_unread.as_deref(),
+        &detailed.variant_missing,
+    );
+    if !detailed.left_out.is_empty() {
+        eprintln!("Hint: add --filter \"*.safetensors\" to download every file");
+    }
+}
+
 /// Writes the per-repo `.hf-fm-snapshot.json` sidecar capturing the active
-/// `--preset` / `--filter` / `--exclude` arguments for later consumption by
+/// `--preset` / `--variant` / `--filter` / `--exclude` arguments for later consumption by
 /// `hf-fm status`. Best-effort — propagates errors so the caller can decide
 /// whether to warn (current callers warn but do not abort).
 fn write_download_snapshot(
     repo_id: &str,
     preset: Option<&Preset>,
+    variant: Option<&str>,
     filter: &[String],
     exclude: &[String],
     revision: Option<&str>,
@@ -1801,20 +1855,13 @@ fn write_download_snapshot(
         filter: filter.to_vec(),
         exclude: exclude.to_vec(),
     };
-    cache::write_snapshot(&repo_dir, &snapshot)
+    cache::write_snapshot_with_variant(&repo_dir, &snapshot, variant)
 }
 
 /// Displays a download plan without downloading anything.
 fn run_dry_run(repo_id: &str, args: &DownloadArgs) -> Result<(), FetchError> {
     // Build FetchConfig from CLI args (same builder logic, minus on_progress).
-    let mut builder = match args.preset {
-        Some(Preset::Safetensors) => Filter::safetensors(),
-        Some(Preset::Gguf) => Filter::gguf(),
-        Some(Preset::Npz) => Filter::npz(),
-        Some(Preset::Pth) => Filter::pth(),
-        Some(Preset::ConfigOnly) => Filter::config_only(),
-        None => FetchConfig::builder(),
-    };
+    let mut builder = preset_builder(args.preset.as_ref());
 
     if let Some(ref preset) = args.preset {
         warn_redundant_filters(preset, &args.filter);
@@ -1822,6 +1869,9 @@ fn run_dry_run(repo_id: &str, args: &DownloadArgs) -> Result<(), FetchError> {
 
     if let Some(rev) = args.revision.as_deref() {
         builder = builder.revision(rev);
+    }
+    if let Some(variant) = args.variant.as_deref() {
+        builder = builder.variant(variant);
     }
     // Without --token, the library resolves `HF_TOKEN` or the token file
     // itself, honouring `HF_HUB_DISABLE_IMPLICIT_TOKEN` (see `auth`).
@@ -1848,7 +1898,9 @@ fn run_dry_run(repo_id: &str, args: &DownloadArgs) -> Result<(), FetchError> {
         source: e,
     })?;
 
-    let plan = rt.block_on(hf_fetch_model::download_plan(repo_id, &config))?;
+    let detailed = rt.block_on(hf_fetch_model::download_plan_detailed(repo_id, &config))?;
+    print_plan_notes(&detailed);
+    let plan = detailed.plan;
 
     // Display header.
     println!("  Repo:     {}", plan.repo_id);
@@ -5275,13 +5327,29 @@ const fn pluralize<'a>(n: usize, singular: &'a str, plural: &'a str) -> &'a str 
 /// wording. The notes go to stderr so that stdout stays pure `JSON` under
 /// `--json`.
 fn print_selection_notes<T>(repo_id: Option<&str>, read: &inspect::RepoSafetensors<T>) {
-    for note in left_out_notes(repo_id, &read.left_out) {
+    print_left_out(
+        repo_id,
+        &read.left_out,
+        // BORROW: explicit .as_deref() for Option<String> → Option<&str>
+        read.pipeline_unread.as_deref(),
+        &read.variant_missing,
+    );
+}
+
+/// The body of [`print_selection_notes`], shared with [`print_plan_notes`].
+fn print_left_out(
+    repo_id: Option<&str>,
+    left_out: &[inspect::LeftOutFile],
+    pipeline_unread: Option<&str>,
+    variant_missing: &[String],
+) {
+    for note in left_out_notes(repo_id, left_out) {
         eprintln!("{note}");
     }
-    if let Some(why) = &read.pipeline_unread {
+    if let Some(why) = pipeline_unread {
         eprintln!("{}", pipeline_unread_note(repo_id, why));
     }
-    if let Some(note) = variant_missing_note(repo_id, &read.variant_missing) {
+    if let Some(note) = variant_missing_note(repo_id, variant_missing) {
         eprintln!("{note}");
     }
 }
@@ -13944,9 +14012,12 @@ fn flatten_single_file(cache_path: &Path, target_dir: &Path) -> Result<PathBuf, 
 }
 
 /// Warns when `--filter` globs are redundant with the active `--preset`.
+///
+/// `*.safetensors` is not, with the preset of that name: it brings back the
+/// files the preset leaves out.
 fn warn_redundant_filters(preset: &Preset, filters: &[String]) {
     let (preset_globs, preset_name): (&[&str], &str) = match preset {
-        Preset::Safetensors => (&["*.safetensors", "*.json", "*.txt"], "safetensors"),
+        Preset::Safetensors => (&["*.json", "*.txt"], "safetensors"),
         Preset::Gguf => (&["*.gguf", "*.json", "*.txt"], "gguf"),
         Preset::Npz => {
             let globs: &[&str] = &["*.npz", "*.npy", "config.yaml", "*.json", "*.txt"];

@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the library: `FetchConfigBuilder::variant`,
   `RepoSafetensors::variant_missing`, and
   `inspect::inspect_repo_safetensors_cached_detailed_with_config`.
+- **`--variant <NAME>` with `--preset safetensors`** downloads that precision
+  variant, such as `fp16`, under the same rules. The `.hf-fm-snapshot.json`
+  sidecar records it (`cache::write_snapshot_with_variant`,
+  `cache::read_snapshot_variant`); older versions ignore the extra key.
+- **`download_plan_detailed` returns a `DetailedPlan`:** the
+  `DownloadPlan`, the files left out with the reason for each, the folders
+  without the variant asked for, and why a `model_index.json` could not be
+  read. `FetchConfigBuilder::follow_loader` turns the selection on or off.
 - **`LeftOutFile::reason` says why a file was left out** (`LeftOutReason`:
   `NotInIndex`, `Variant`, `NotInPipeline`, `SecondCopy`), and
   `RepoSafetensors::pipeline_unread` says when a `model_index.json` could
@@ -24,6 +32,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`--preset safetensors`, and `Filter::safetensors()` in the library, no
+  longer download the same weights twice.** They leave out, and the CLI
+  names on stderr:
+  - a precision variant beside its plain file (or the plain file, with
+    `--variant`);
+  - in a `diffusers` pipeline, files without a standard weight name, such as
+    the single-file checkpoints at the root, which `diffusers` does not
+    download either;
+  - a root `consolidated*.safetensors`, or an `original/` folder, whose size
+    matches the root weights'.
+
+  SDXL base 1.0 is 13.24 GiB instead of 32.82, and gpt-oss-20b 12.84 instead
+  of 25.66. Nothing is left out for being absent from a shard index, since
+  many repos keep real parts of the model there. **To download every file as
+  before, add `--filter "*.safetensors"`** (in the library, that filter or
+  `.follow_loader(false)`): a file that matches a filter of your own is
+  always downloaded, and `--exclude` still wins. The other presets, and
+  downloads without a preset, are unchanged.
 - **The lockfile moves the HTTP and TLS stack to its current releases:**
   `reqwest` 0.13.6, `aws-lc-rs` 1.20.0 and `aws-lc-sys` 0.48.0. The
   `ClientHello` is unchanged: `tests/tls.rs` still reads `X25519MLKEM768`

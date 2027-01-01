@@ -93,13 +93,22 @@ pub fn snapshot_path(repo_dir: &Path) -> PathBuf {
 /// if the file is present but its JSON cannot be parsed (e.g. corruption or
 /// a future schema version this binary cannot understand).
 pub fn read_snapshot(repo_dir: &Path) -> Result<Option<Snapshot>, FetchError> {
+    read_sidecar(repo_dir)
+}
+
+/// Reads the sidecar file as a `T`; `Ok(None)` when there is none.
+///
+/// # Errors
+///
+/// As [`read_snapshot`].
+fn read_sidecar<T: serde::de::DeserializeOwned>(repo_dir: &Path) -> Result<Option<T>, FetchError> {
     let path = snapshot_path(repo_dir);
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(FetchError::Io { path, source: e }),
     };
-    let snapshot: Snapshot = serde_json::from_slice(&bytes).map_err(|e| {
+    let snapshot: T = serde_json::from_slice(&bytes).map_err(|e| {
         FetchError::InvalidArgument(format!("failed to parse snapshot {}: {e}", path.display()))
     })?;
     Ok(Some(snapshot))
@@ -128,11 +137,64 @@ pub fn read_snapshot(repo_dir: &Path) -> Result<Option<Snapshot>, FetchError> {
 /// Returns [`FetchError::Io`] if the rename fails (e.g. across
 /// filesystems).
 pub fn write_snapshot(repo_dir: &Path, snapshot: &Snapshot) -> Result<(), FetchError> {
+    write_sidecar(repo_dir, snapshot)
+}
+
+/// Writes `snapshot` as the sidecar file, atomically.
+///
+/// # Errors
+///
+/// As [`write_snapshot`].
+fn write_sidecar<T: Serialize>(repo_dir: &Path, snapshot: &T) -> Result<(), FetchError> {
     let path = snapshot_path(repo_dir);
     let tmp = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(snapshot)
         .map_err(|e| FetchError::InvalidArgument(format!("failed to serialize snapshot: {e}")))?;
     crate::atomic_write::write_atomic_sync(&path, &tmp, &bytes)
+}
+
+/// The sidecar as written: a [`Snapshot`], and the variant beside its fields.
+///
+/// The variant is not a field of [`Snapshot`], which callers build literally.
+/// Versions before v0.14.4 ignore the extra key.
+#[derive(Serialize, Deserialize)]
+struct SnapshotVariant<T> {
+    /// The fields of [`Snapshot`].
+    #[serde(flatten)]
+    snapshot: T,
+    /// The `--variant` value used at download time, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    variant: Option<String>,
+}
+
+/// [`write_snapshot`], recording as well the precision variant that was
+/// downloaded (`--variant fp16`), for [`read_snapshot_variant`].
+///
+/// # Errors
+///
+/// As [`write_snapshot`].
+pub fn write_snapshot_with_variant(
+    repo_dir: &Path,
+    snapshot: &Snapshot,
+    variant: Option<&str>,
+) -> Result<(), FetchError> {
+    write_sidecar(
+        repo_dir,
+        &SnapshotVariant {
+            snapshot,
+            variant: variant.map(str::to_owned),
+        },
+    )
+}
+
+/// Reads the variant [`write_snapshot_with_variant`] recorded, if any.
+///
+/// # Errors
+///
+/// As [`read_snapshot`].
+pub fn read_snapshot_variant(repo_dir: &Path) -> Result<Option<String>, FetchError> {
+    let sidecar: Option<SnapshotVariant<serde::de::IgnoredAny>> = read_sidecar(repo_dir)?;
+    Ok(sidecar.and_then(|s| s.variant))
 }
 
 /// Reconstructs a repo ID from a `models--org--name` directory name.
@@ -3970,5 +4032,33 @@ mod tests {
         assert!(a.starts_with("device "), "got {a}");
         assert_eq!(volume_label(&tmp.path().join("sub")), Some(a));
         assert_eq!(volume_label(&tmp.path().join("missing")), None);
+    }
+
+    #[test]
+    fn the_sidecar_records_the_variant_beside_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = Snapshot {
+            version: SNAPSHOT_VERSION,
+            revision: "main".to_owned(),
+            preset: Some("safetensors".to_owned()),
+            filter: Vec::new(),
+            exclude: Vec::new(),
+        };
+        assert_eq!(read_snapshot_variant(dir.path()).unwrap(), None);
+
+        write_snapshot_with_variant(dir.path(), &snapshot, Some("fp16")).unwrap();
+        assert_eq!(
+            read_snapshot_variant(dir.path()).unwrap().as_deref(),
+            Some("fp16")
+        );
+        // What a version before v0.14.4 reads.
+        assert_eq!(read_snapshot(dir.path()).unwrap(), Some(snapshot.clone()));
+
+        // Without a variant the file is the one older versions write.
+        write_snapshot_with_variant(dir.path(), &snapshot, None).unwrap();
+        let with_none = std::fs::read(snapshot_path(dir.path())).unwrap();
+        write_snapshot(dir.path(), &snapshot).unwrap();
+        assert_eq!(std::fs::read(snapshot_path(dir.path())).unwrap(), with_none);
+        assert_eq!(read_snapshot_variant(dir.path()).unwrap(), None);
     }
 }

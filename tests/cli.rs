@@ -3794,6 +3794,25 @@ fn files_of_one_folder_sharing_a_tensor_name_are_reported() {
 }
 
 #[test]
+fn download_variant_needs_the_safetensors_preset() {
+    for args in [
+        &["org/model", "--variant", "fp16", "--dry-run"][..],
+        &[
+            "org/model",
+            "--variant",
+            "fp16",
+            "--preset",
+            "gguf",
+            "--dry-run",
+        ],
+    ] {
+        let (_stdout, stderr, success) = run(hf_fm().args(args));
+        assert!(!success, "{args:?} should be refused");
+        assert!(stderr.contains("--preset"), "got:\n{stderr}");
+    }
+}
+
+#[test]
 fn inspect_variant_conflicts_with_a_file_name() {
     let (_stdout, stderr, success) = run(hf_fm().args([
         "inspect",

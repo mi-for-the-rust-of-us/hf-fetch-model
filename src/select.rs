@@ -393,9 +393,87 @@ pub(crate) fn select(
     Ok(finish(&files, &out, facts.variant))
 }
 
+/// Chooses the `.safetensors` files of `listing` a download should fetch.
+///
+/// Wider than [`select`] on purpose, because a file left out by mistake is a
+/// model that does not load:
+///
+/// - no shard index is consulted. Many repositories keep real parts of the
+///   model beside an index that does not name them, such as Kimi-Audio's
+///   `whisper-large-v3/` or a root `mtp.safetensors`;
+/// - in a pipeline, a standard weight name is fetched from any folder, as
+///   `diffusers` downloads it, even from one `model_index.json` does not name.
+///
+/// `always_keep` tells the files the user asked for by name, which no rule
+/// leaves out. `listing` holds only the files that pass the glob filters.
+///
+/// # Errors
+///
+/// Returns [`FetchError::InvalidArgument`] if `variant` is given and no file
+/// of the listing has it.
+pub(crate) fn select_for_download(
+    listing: &[(String, Option<u64>)],
+    pipeline: Option<&Pipeline>,
+    variant: Option<&str>,
+    always_keep: impl Fn(&str) -> bool,
+) -> Result<Selection, FetchError> {
+    let files = entries(listing);
+    check_variant(&files, variant)?;
+
+    let mut out = Exclusions::new();
+    exclude(
+        &mut out,
+        &files,
+        other_variants(&files, variant, &HashSet::new()),
+    );
+    if let Some(pipeline) = pipeline {
+        exclude(&mut out, &files, not_downloaded(&files, pipeline));
+    }
+    exclude(&mut out, &files, second_copies(&files));
+    out.retain(|path, _| !always_keep(path));
+
+    Ok(finish(&files, &out, variant))
+}
+
+/// Whether [`select_for_download`] has to know the sizes of these files: only
+/// a second copy is recognised by its size.
+pub(crate) fn sizes_needed<'a>(mut paths: impl Iterator<Item = &'a str>) -> bool {
+    paths.any(|path| {
+        path.ends_with(".safetensors")
+            && (path.starts_with("consolidated") || path.starts_with("original/"))
+    })
+}
+
+/// The files `diffusers` does not download for this pipeline: those without a
+/// standard weight name, and those `_ignore_files` lists.
+///
+/// A component folder with no standard weight name is kept whole.
+fn not_downloaded<'a>(files: &[Entry<'a>], pipeline: &Pipeline) -> Exclusions<'a> {
+    let with_weights = folders_with_weights(files);
+    files
+        .iter()
+        .filter(|f| {
+            let top = f.dir.split('/').next().unwrap_or_default();
+            let kept_whole = pipeline.names(top) && !with_weights.contains(top);
+            (f.weight.is_none() && !kept_whole) || pipeline.ignore_files.iter().any(|i| i == f.path)
+        })
+        .map(|f| (f.path, LeftOutReason::NotInPipeline))
+        .collect()
+}
+
+/// The folders that hold a file with a standard weight name.
+fn folders_with_weights<'a>(files: &[Entry<'a>]) -> HashSet<&'a str> {
+    files
+        .iter()
+        .filter(|f| f.weight.is_some())
+        .map(|f| f.dir)
+        .collect()
+}
+
 /// Turns the exclusions into a [`Selection`].
 fn finish(files: &[Entry<'_>], out: &Exclusions<'_>, variant: Option<&str>) -> Selection {
     let mut selection = Selection::default();
+    let mut with_variant = HashSet::new();
     let mut missing = BTreeSet::new();
     for file in files {
         // BORROW: explicit .to_owned() for &str → owned String
@@ -409,10 +487,17 @@ fn finish(files: &[Entry<'_>], out: &Exclusions<'_>, variant: Option<&str>) -> S
             continue;
         }
         selection.kept.push(filename);
-        if variant.is_some() && file.weight.is_some_and(|w| w.variant != variant) {
-            missing.insert(if file.dir.is_empty() { "." } else { file.dir });
+        if let Some(weight) = file.weight.filter(|_| variant.is_some()) {
+            let dir = if file.dir.is_empty() { "." } else { file.dir };
+            if weight.variant == variant {
+                with_variant.insert(dir);
+            } else {
+                missing.insert(dir);
+            }
         }
     }
+    // A folder can hold both when the user asked for the plain file by name.
+    missing.retain(|dir| !with_variant.contains(dir));
     selection.kept.sort();
     selection
         .left_out
@@ -530,11 +615,7 @@ fn outside_pipeline<'a>(
         .iter()
         // BORROW: explicit .as_str() instead of Deref coercion
         .any(|c| c.has_weights && !folders.contains(c.name.as_str()));
-    let with_weights: HashSet<&str> = files
-        .iter()
-        .filter(|f| f.weight.is_some())
-        .map(|f| f.dir)
-        .collect();
+    let with_weights = folders_with_weights(files);
     files
         .iter()
         .filter(|f| {
@@ -755,6 +836,125 @@ mod tests {
         );
         assert_eq!(s.kept.len(), 2);
         assert_eq!(left_out(&s), []);
+    }
+
+    /// Selects for a download, with no file asked for by name.
+    fn download(
+        files: &[(&str, u64)],
+        pipe: Option<&Pipeline>,
+        variant: Option<&str>,
+    ) -> Selection {
+        select_for_download(&listing(files), pipe, variant, |_| false).unwrap()
+    }
+
+    #[test]
+    fn a_pipeline_download_takes_what_diffusers_downloads() {
+        let pipe = pipeline(&["text_encoder", "text_encoder_2", "unet", "vae"]);
+        let s = download(&SDXL, Some(&pipe), None);
+        assert_eq!(
+            s.kept,
+            [
+                "text_encoder/model.safetensors",
+                "text_encoder_2/model.safetensors",
+                "unet/diffusion_pytorch_model.safetensors",
+                "vae/diffusion_pytorch_model.safetensors",
+                // Not in `model_index.json`, but `diffusers` downloads it.
+                "vae_1_0/diffusion_pytorch_model.safetensors",
+            ]
+        );
+        let s = download(&SDXL, Some(&pipe), Some("fp16"));
+        assert_eq!(s.kept.len(), 5);
+        assert!(s.kept.iter().all(|f| f.ends_with(".fp16.safetensors")));
+        assert_eq!(s.variant_missing, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_component_folder_with_other_names_is_downloaded_whole() {
+        let pipe = pipeline(&["transformer", "vae"]);
+        let files = [
+            ("single.safetensors", 9),
+            ("transformer/part_a.safetensors", 4),
+            ("transformer/sub/part_b.safetensors", 4),
+            ("vae/diffusion_pytorch_model.safetensors", 1),
+            ("vae/extra.safetensors", 1),
+            ("lora/extra.safetensors", 1),
+        ];
+        assert_eq!(
+            download(&files, Some(&pipe), None).kept,
+            [
+                "transformer/part_a.safetensors",
+                "transformer/sub/part_b.safetensors",
+                "vae/diffusion_pytorch_model.safetensors",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_flat_pipeline_keeps_its_root_weights() {
+        let pipe = pipeline(&["unet"]);
+        let files = [("diffusion_pytorch_model.safetensors", 9)];
+        assert_eq!(left_out(&download(&files, Some(&pipe), None)), []);
+    }
+
+    #[test]
+    fn a_download_keeps_what_an_index_does_not_name() {
+        // `moonshotai/Kimi-Audio-7B-Instruct`, and the many `mtp.safetensors`.
+        let files = [
+            ("model-00001-of-00002.safetensors", 50),
+            ("model-00002-of-00002.safetensors", 50),
+            ("model.safetensors.index.json", 1),
+            ("mtp.safetensors", 3),
+            ("whisper-large-v3/model.safetensors", 30),
+        ];
+        assert_eq!(left_out(&download(&files, None, None)), []);
+    }
+
+    #[test]
+    fn a_download_leaves_out_second_copies_of_the_same_size() {
+        // `openai/gpt-oss-20b`, then Mistral's layout.
+        for copy in ["original/model.safetensors", "consolidated.safetensors"] {
+            let files = [
+                ("model-00000-of-00001.safetensors", 500),
+                ("model-00001-of-00001.safetensors", 500),
+                (copy, 1_001),
+            ];
+            let s = download(&files, None, None);
+            assert_eq!(left_out(&s), [(copy, LeftOutReason::SecondCopy)]);
+            assert!(sizes_needed(files.iter().map(|(path, _)| *path)));
+            let other_size = [files[0], files[1], (copy, 1_200)];
+            assert_eq!(left_out(&download(&other_size, None, None)), []);
+        }
+        assert!(!sizes_needed(
+            ["model.safetensors", "original/params.json"].into_iter()
+        ));
+    }
+
+    #[test]
+    fn a_file_asked_for_by_name_is_always_downloaded() {
+        let pipe = pipeline(&["text_encoder", "text_encoder_2", "unet", "vae"]);
+        let s = select_for_download(&listing(&SDXL), Some(&pipe), None, |path| {
+            path == "sd_xl_base_1.0.safetensors"
+        })
+        .unwrap();
+        assert!(s.kept.contains(&"sd_xl_base_1.0.safetensors".to_owned()));
+        assert_eq!(s.kept.len(), 6);
+
+        // Asking for the plain file as well does not make the variant missing.
+        let files = [("model.safetensors", 2), ("model.fp16.safetensors", 1)];
+        let s = select_for_download(&listing(&files), None, Some("fp16"), |_| true).unwrap();
+        assert_eq!(s.kept.len(), 2);
+        assert_eq!(s.variant_missing, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_download_of_an_absent_variant_is_an_error() {
+        let files = [("model.safetensors", 2)];
+        let e = select_for_download(&listing(&files), None, Some("fp16"), |_| false).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("variant \"fp16\" not found (the repository has none)"),
+            "{e}"
+        );
     }
 
     #[test]

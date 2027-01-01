@@ -385,7 +385,7 @@ pub use inspect::{
 };
 // The result types of `inspect_repo_safetensors_detailed` (v0.14.3).
 pub use inspect::{LeftOutFile, LeftOutReason, RepoSafetensors};
-pub use plan::{DownloadPlan, FilePlan, download_plan};
+pub use plan::{DetailedPlan, DownloadPlan, FilePlan, download_plan, download_plan_detailed};
 pub use progress::{ProgressEvent, ProgressReceiver};
 
 use std::collections::HashMap;

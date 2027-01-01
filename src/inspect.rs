@@ -1849,34 +1849,8 @@ async fn select_from_hub(
         variant: access.variant,
         ..Facts::default()
     };
-    let mut pipeline_unread = None;
-    if files.iter().any(|f| f.filename.ends_with(".safetensors"))
-        && files
-            .iter()
-            .any(|f| f.filename == select::PIPELINE_INDEX_FILENAME)
-    {
-        match fetch_json_outcome(
-            repo_id,
-            select::PIPELINE_INDEX_FILENAME,
-            "pipeline index",
-            access,
-            Pipeline::parse,
-        )
-        .await
-        {
-            Ok(JsonFetch::Found(pipeline)) => facts.pipeline = Some(pipeline),
-            // EXPLICIT: gone since the listing; not a pipeline any more
-            Ok(JsonFetch::Absent) => {}
-            Ok(JsonFetch::Refused(status)) if matches!(status.as_u16(), 401 | 403) => {
-                pipeline_unread = Some(format!("the Hub answered {status}"));
-            }
-            Ok(JsonFetch::Refused(status)) => {
-                return Err(json_refused("pipeline index", repo_id, status));
-            }
-            Err(FetchError::SafetensorsHeader { reason, .. }) => pipeline_unread = Some(reason),
-            Err(e) => return Err(e),
-        }
-    }
+    let pipeline = pipeline_from_hub(repo_id, files, access).await?;
+    facts.pipeline = pipeline.index;
     for index in select::index_files_needed(&listing, facts.pipeline.as_ref()) {
         // BORROW: explicit .as_str() instead of Deref coercion
         let parsed = fetch_json_cache_first(
@@ -1893,7 +1867,106 @@ async fn select_from_hub(
         }
     }
     let mut selection = select::select(&listing, &facts)?;
-    selection.pipeline_unread = pipeline_unread;
+    selection.pipeline_unread = pipeline.unread;
+    Ok(selection)
+}
+
+/// What [`pipeline_from_hub`] found.
+#[derive(Debug, Default)]
+struct HubPipeline {
+    /// The parsed `model_index.json`.
+    index: Option<Pipeline>,
+    /// Why it could not be read, when the repository has one.
+    unread: Option<String>,
+}
+
+/// Reads the `model_index.json` of a repository whose listing, `files`, has
+/// one beside `.safetensors` files.
+///
+/// # Errors
+///
+/// Returns [`FetchError::Http`] if the request fails.
+/// Returns [`FetchError::RepoNotFound`] if the Hub reports the repo missing.
+/// Returns [`FetchError::Io`] if a cached copy cannot be read.
+async fn pipeline_from_hub(
+    repo_id: &str,
+    files: &[crate::repo::RepoFile],
+    access: &HubAccess<'_>,
+) -> Result<HubPipeline, FetchError> {
+    let mut found = HubPipeline::default();
+    if !files.iter().any(|f| f.filename.ends_with(".safetensors"))
+        || !files
+            .iter()
+            .any(|f| f.filename == select::PIPELINE_INDEX_FILENAME)
+    {
+        return Ok(found);
+    }
+    match fetch_json_outcome(
+        repo_id,
+        select::PIPELINE_INDEX_FILENAME,
+        "pipeline index",
+        access,
+        Pipeline::parse,
+    )
+    .await
+    {
+        Ok(JsonFetch::Found(pipeline)) => found.index = Some(pipeline),
+        // EXPLICIT: gone since the listing; not a pipeline any more
+        Ok(JsonFetch::Absent) => {}
+        Ok(JsonFetch::Refused(status)) if matches!(status.as_u16(), 401 | 403) => {
+            found.unread = Some(format!("the Hub answered {status}"));
+        }
+        Ok(JsonFetch::Refused(status)) => {
+            return Err(json_refused("pipeline index", repo_id, status));
+        }
+        Err(FetchError::SafetensorsHeader { reason, .. }) => found.unread = Some(reason),
+        Err(e) => return Err(e),
+    }
+    Ok(found)
+}
+
+/// The `.safetensors` files of `files` a download under `config` should
+/// fetch, and those to leave out; see [`select::select_for_download`].
+///
+/// `files` is the whole listing. The filters of `config` decide which of them
+/// are considered, but not whether the repository is a pipeline.
+///
+/// # Errors
+///
+/// As [`pipeline_from_hub`].
+/// Returns [`FetchError::InvalidArgument`] if `config` asks for a variant
+/// no file has.
+pub(crate) async fn select_download_from_hub(
+    repo_id: &str,
+    files: &[crate::repo::RepoFile],
+    config: &FetchConfig,
+) -> Result<Selection, FetchError> {
+    let pipeline = pipeline_from_hub(repo_id, files, &HubAccess::from_config(config)).await?;
+    let listing: Vec<(String, Option<u64>)> = files
+        .iter()
+        .filter(|f| {
+            crate::config::file_matches(
+                // BORROW: explicit .as_str() instead of Deref coercion
+                f.filename.as_str(),
+                config.include.as_ref(),
+                config.exclude.as_ref(),
+            )
+        })
+        // BORROW: explicit .clone() — the selection takes owned names
+        .map(|f| (f.filename.clone(), f.size))
+        .collect();
+    let mut selection = select::select_for_download(
+        &listing,
+        pipeline.index.as_ref(),
+        config.variant(),
+        |path| {
+            config
+                .always_keep
+                .as_ref()
+                .is_some_and(|globs| globs.is_match(path))
+        },
+    )?;
+    selection.pipeline_unread = pipeline.unread;
     Ok(selection)
 }
 

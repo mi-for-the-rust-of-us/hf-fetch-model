@@ -8,12 +8,15 @@
 //! it to [`recommended_config()`](DownloadPlan::recommended_config) for
 //! optimized download settings.
 
+use std::collections::HashSet;
+
 use crate::cache;
 use crate::cache_layout;
 use crate::chunked;
 use crate::config::{self, FetchConfig, FetchConfigBuilder};
 use crate::error::FetchError;
-use crate::repo;
+use crate::inspect::{self, LeftOutFile};
+use crate::repo::{self, RepoFile};
 
 /// Size threshold for "large" files (1 GiB).
 const LARGE_FILE_THRESHOLD: u64 = 1_073_741_824;
@@ -59,6 +62,85 @@ pub struct FilePlan {
     pub cached: bool,
 }
 
+/// A [`DownloadPlan`], with the files the download will leave out.
+///
+/// Returned by [`download_plan_detailed()`].
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct DetailedPlan {
+    /// The files that will be downloaded, or are cached already.
+    pub plan: DownloadPlan,
+    /// The `.safetensors` files that pass the filters but that a loader would
+    /// not fetch, in filename order, each with the reason. Empty unless the
+    /// config [follows the loader](FetchConfigBuilder::follow_loader).
+    pub left_out: Vec<LeftOutFile>,
+    /// Folders with no file of the [variant](FetchConfigBuilder::variant)
+    /// asked for, whose other weights are downloaded instead; `.` is the
+    /// repository root.
+    pub variant_missing: Vec<String>,
+    /// Why `model_index.json` could not be read, when the repository has one
+    /// and the Hub refused it, or it is malformed. The selection was then made
+    /// as if the repository were not a pipeline.
+    pub pipeline_unread: Option<String>,
+}
+
+/// The files of a listing a download should fetch, and those it leaves out.
+#[derive(Debug, Default)]
+pub(crate) struct ChosenFiles {
+    /// The files to fetch.
+    pub(crate) files: Vec<RepoFile>,
+    /// The files left out; see [`DetailedPlan::left_out`].
+    pub(crate) left_out: Vec<LeftOutFile>,
+    /// See [`DetailedPlan::variant_missing`].
+    pub(crate) variant_missing: Vec<String>,
+    /// See [`DetailedPlan::pipeline_unread`].
+    pub(crate) pipeline_unread: Option<String>,
+}
+
+/// Applies `config`'s glob filters to `listed`, then, when it follows the
+/// loader, leaves out the files a loader would not fetch.
+///
+/// The one place that decides what a download holds, so that the plan, the
+/// download and `status` cannot disagree.
+///
+/// # Errors
+///
+/// Returns [`FetchError::Http`] if `model_index.json` is needed and its
+/// request fails.
+/// Returns [`FetchError::RepoNotFound`] if the Hub reports the repo missing.
+/// Returns [`FetchError::Io`] if a cached `model_index.json` cannot be read.
+/// Returns [`FetchError::InvalidArgument`] if no file has the variant asked
+/// for.
+pub(crate) async fn choose_files(
+    repo_id: &str,
+    listed: Vec<RepoFile>,
+    config: &FetchConfig,
+) -> Result<ChosenFiles, FetchError> {
+    let mut chosen = ChosenFiles::default();
+    if config.follow_loader {
+        let selection = inspect::select_download_from_hub(repo_id, &listed, config).await?;
+        chosen.left_out = selection.left_out;
+        chosen.variant_missing = selection.variant_missing;
+        chosen.pipeline_unread = selection.pipeline_unread;
+    }
+    let out: HashSet<&str> = chosen
+        .left_out
+        .iter()
+        // BORROW: explicit .as_str() instead of Deref coercion
+        .map(|f| f.filename.as_str())
+        .collect();
+    chosen.files = listed
+        .into_iter()
+        .filter(|f| {
+            // BORROW: explicit .as_str() instead of Deref coercion
+            let name = f.filename.as_str();
+            config::file_matches(name, config.include.as_ref(), config.exclude.as_ref())
+                && !out.contains(name)
+        })
+        .collect();
+    Ok(chosen)
+}
+
 impl DownloadPlan {
     /// Number of files that still need downloading.
     #[must_use]
@@ -75,8 +157,8 @@ impl DownloadPlan {
     /// Computes an optimized [`FetchConfig`] based on the size distribution
     /// of uncached files.
     ///
-    /// The returned config has no `token`, `revision`, `on_progress`, or
-    /// glob filters set — only the performance-tuning fields (`concurrency`,
+    /// The returned config has no `token`, `revision`, `on_progress`, glob
+    /// filters or `follow_loader` set — only the performance-tuning fields (`concurrency`,
     /// `connections_per_file`, `chunk_threshold`). Merge with user config
     /// before use.
     ///
@@ -148,17 +230,36 @@ impl DownloadPlan {
 ///
 /// Fetches remote file metadata and compares against the local cache to
 /// classify each file as cached or pending download. Glob filters from
-/// `config` are applied.
+/// `config` are applied, and so is
+/// [`follow_loader`](FetchConfigBuilder::follow_loader);
+/// [`download_plan_detailed()`] also tells which files that leaves out.
 ///
 /// # Errors
 ///
-/// Returns [`FetchError::Http`] if the `HuggingFace` API request fails.
-/// Returns [`FetchError::RepoNotFound`] if the repository does not exist.
-/// Returns [`FetchError::Io`] if the cache directory cannot be resolved.
+/// As [`download_plan_detailed()`].
 pub async fn download_plan(
     repo_id: &str,
     config: &FetchConfig,
 ) -> Result<DownloadPlan, FetchError> {
+    download_plan_detailed(repo_id, config)
+        .await
+        .map(|detailed| detailed.plan)
+}
+
+/// [`download_plan()`], with the files the download will leave out and why.
+///
+/// # Errors
+///
+/// Returns [`FetchError::Http`] if a `HuggingFace` request fails.
+/// Returns [`FetchError::RepoNotFound`] if the repository does not exist.
+/// Returns [`FetchError::Io`] if the cache directory cannot be resolved, or
+/// a cached `model_index.json` cannot be read.
+/// Returns [`FetchError::InvalidArgument`] if `config` follows the loader and
+/// asks for a variant no file has.
+pub async fn download_plan_detailed(
+    repo_id: &str,
+    config: &FetchConfig,
+) -> Result<DetailedPlan, FetchError> {
     let revision_str = config.revision.as_deref().unwrap_or("main");
     let token = config.token.as_deref();
 
@@ -167,18 +268,7 @@ pub async fn download_plan(
     let remote_files =
         repo::list_repo_files_with_metadata(repo_id, token, Some(revision_str), &client).await?;
 
-    // Apply glob filters.
-    let filtered: Vec<_> = remote_files
-        .into_iter()
-        .filter(|f| {
-            // BORROW: explicit .as_str() instead of Deref coercion
-            config::file_matches(
-                f.filename.as_str(),
-                config.include.as_ref(),
-                config.exclude.as_ref(),
-            )
-        })
-        .collect();
+    let chosen = choose_files(repo_id, remote_files, config).await?;
 
     // Resolve cache state.
     let cache_dir = config
@@ -193,9 +283,9 @@ pub async fn download_plan(
 
     let mut total_bytes: u64 = 0;
     let mut cached_bytes: u64 = 0;
-    let mut files = Vec::with_capacity(filtered.len());
+    let mut files = Vec::with_capacity(chosen.files.len());
 
-    for rf in &filtered {
+    for rf in &chosen.files {
         let size = rf.size.unwrap_or(0);
         total_bytes = total_bytes.saturating_add(size);
 
@@ -218,7 +308,7 @@ pub async fn download_plan(
 
     let download_bytes = total_bytes.saturating_sub(cached_bytes);
 
-    Ok(DownloadPlan {
+    let plan = DownloadPlan {
         // BORROW: explicit .to_owned() for &str → owned String
         repo_id: repo_id.to_owned(),
         // BORROW: explicit .to_owned() for &str → owned String
@@ -227,6 +317,12 @@ pub async fn download_plan(
         total_bytes,
         cached_bytes,
         download_bytes,
+    };
+    Ok(DetailedPlan {
+        plan,
+        left_out: chosen.left_out,
+        variant_missing: chosen.variant_missing,
+        pipeline_unread: chosen.pipeline_unread,
     })
 }
 
@@ -347,5 +443,134 @@ mod tests {
         assert_eq!(config.concurrency(), 4);
         assert_eq!(config.connections_per_file(), 8);
         assert_eq!(config.chunk_threshold(), DEFAULT_CHUNK_THRESHOLD);
+    }
+
+    /// The Hub listing of a small pipeline with an `fp16` twin, a root
+    /// single-file checkpoint and another format.
+    fn pipeline_listing() -> Vec<RepoFile> {
+        [
+            ("model_index.json", 1),
+            ("single.safetensors", 30),
+            ("unet/diffusion_pytorch_model.bin", 20),
+            ("unet/diffusion_pytorch_model.fp16.safetensors", 10),
+            ("unet/diffusion_pytorch_model.safetensors", 20),
+        ]
+        .into_iter()
+        .map(|(filename, size)| RepoFile {
+            filename: filename.to_owned(),
+            size: Some(size),
+            sha256: None,
+        })
+        .collect()
+    }
+
+    /// Stages `content` as the cached `model_index.json` of `org/pipe`, so
+    /// that choosing its files needs no network.
+    fn stage_model_index(root: &std::path::Path, content: &str) {
+        let repo = cache_layout::repo_dir(root, "org/pipe");
+        std::fs::create_dir_all(repo.join("refs")).unwrap();
+        std::fs::write(repo.join("refs").join("main"), "c0ffee").unwrap();
+        let snapshot = cache_layout::snapshot_dir(&repo, "c0ffee");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        std::fs::write(snapshot.join("model_index.json"), content).unwrap();
+    }
+
+    const MODEL_INDEX: &str = r#"{"_class_name":"P","unet":["diffusers","UNet2DConditionModel"]}"#;
+
+    /// The names `builder` chooses from [`pipeline_listing`], and the choice.
+    async fn choose(
+        root: &std::path::Path,
+        builder: FetchConfigBuilder,
+    ) -> (Vec<String>, ChosenFiles) {
+        let config = builder.output_dir(root.to_path_buf()).build().unwrap();
+        let chosen = choose_files("org/pipe", pipeline_listing(), &config)
+            .await
+            .unwrap();
+        let names = chosen.files.iter().map(|f| f.filename.clone()).collect();
+        (names, chosen)
+    }
+
+    #[tokio::test]
+    async fn the_safetensors_preset_leaves_out_what_is_not_loaded() {
+        let root = tempfile::tempdir().unwrap();
+        stage_model_index(root.path(), MODEL_INDEX);
+
+        let (names, chosen) = choose(root.path(), crate::Filter::safetensors()).await;
+        assert_eq!(
+            names,
+            [
+                "model_index.json",
+                "unet/diffusion_pytorch_model.safetensors"
+            ]
+        );
+        let out: Vec<&str> = chosen
+            .left_out
+            .iter()
+            .map(|f| f.filename.as_str())
+            .collect();
+        assert_eq!(
+            out,
+            [
+                "single.safetensors",
+                "unet/diffusion_pytorch_model.fp16.safetensors"
+            ]
+        );
+
+        let (names, _) = choose(root.path(), crate::Filter::safetensors().variant("fp16")).await;
+        assert_eq!(
+            names,
+            [
+                "model_index.json",
+                "unet/diffusion_pytorch_model.fp16.safetensors"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn every_file_comes_back_on_request_and_without_the_preset() {
+        let root = tempfile::tempdir().unwrap();
+        stage_model_index(root.path(), MODEL_INDEX);
+        for builder in [
+            crate::Filter::safetensors().filter("*.safetensors"),
+            crate::Filter::safetensors().follow_loader(false),
+            FetchConfig::builder()
+                .filter("*.safetensors")
+                .filter("*.json"),
+        ] {
+            let (names, chosen) = choose(root.path(), builder).await;
+            assert_eq!(names.len(), 4, "{names:?}");
+            assert_eq!(chosen.left_out, Vec::<LeftOutFile>::new());
+        }
+        let (names, _) = choose(root.path(), FetchConfig::builder()).await;
+        assert_eq!(names.len(), 5, "no filter at all: every file");
+    }
+
+    #[tokio::test]
+    async fn an_exclude_wins_and_does_not_hide_the_pipeline() {
+        let root = tempfile::tempdir().unwrap();
+        stage_model_index(root.path(), MODEL_INDEX);
+        let builder = crate::Filter::safetensors()
+            .filter("single.safetensors")
+            .exclude("*.json")
+            .exclude("single.*");
+        let (names, _) = choose(root.path(), builder).await;
+        assert_eq!(names, ["unet/diffusion_pytorch_model.safetensors"]);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_model_index_does_not_stop_a_download() {
+        let root = tempfile::tempdir().unwrap();
+        stage_model_index(root.path(), "{");
+        let (names, chosen) = choose(root.path(), crate::Filter::safetensors()).await;
+        assert!(chosen.pipeline_unread.is_some());
+        assert_eq!(
+            names,
+            [
+                "model_index.json",
+                "single.safetensors",
+                "unet/diffusion_pytorch_model.safetensors"
+            ],
+            "only the variant rule applies"
+        );
     }
 }
