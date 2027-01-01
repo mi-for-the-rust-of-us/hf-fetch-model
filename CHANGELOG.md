@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.6] — The KV cache of MLA models
+
 ### Added
 
 - **`ModelConfig` reads `index_head_dim`, `indexer_types` and `index_topk_freq`**, the sparse-attention fields of DeepSeek-V3.2 and GLM-5. `diff-config` compares them.
