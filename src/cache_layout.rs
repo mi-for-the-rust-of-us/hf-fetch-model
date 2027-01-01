@@ -323,15 +323,16 @@ pub fn is_safe_hub_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
-/// Whether `revision` is a full commit hash: exactly 40 hex digits, the rule
-/// `hf-hub` 1.0 applies to decide the same question.
+/// Whether `revision` is a full commit hash: 40 hex digits, or 64 in a repo
+/// whose git hash is `SHA256` (new in v0.14.5). `huggingface_hub` accepts
+/// both, and so does `hf-hub` after 1.0.0, which accepts 40 only.
 ///
 /// `hf-hub` and `huggingface_hub` write no `refs/<revision>` file for such a
 /// revision, since it already names its snapshot directory, so a cache
 /// lookup resolves it to itself ([`crate::cache::read_ref`]).
 #[must_use]
 pub(crate) fn is_commit_hash(revision: &str) -> bool {
-    revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit())
+    matches!(revision.len(), 40 | 64) && revision.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Whether `filename`, a file's path within a repo as the Hub lists it

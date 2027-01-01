@@ -1235,7 +1235,7 @@ pub fn repo_has_partial_in(repo_type: RepoType, repo_id: &str) -> Result<bool, F
 /// than one plain name ([`crate::cache_layout::is_safe_hub_name`]): every
 /// caller goes on to build `snapshots/<commit_hash>/` from it.
 ///
-/// A revision that is itself a full commit hash (40 hex digits) usually has
+/// A revision that is itself a full commit hash (40 hex digits, or 64) usually has
 /// no refs file: `hf-hub` and `huggingface_hub` skip it, since the revision
 /// already names its snapshot. Such a revision resolves to itself when
 /// `snapshots/<revision>/` exists, as `hf-hub` resolves it. `None` therefore
@@ -2928,7 +2928,7 @@ mod tests {
         assert_eq!(read_ref(&repo_dir, sha).as_deref(), Some(other));
     }
 
-    /// Only a full 40-hex-digit hash resolves to itself: a branch, a short
+    /// Only a full hash, of 40 or 64 hex digits, resolves to itself: a branch, a short
     /// hash or a non-hex name with a matching snapshot directory still needs
     /// its refs file.
     #[test]
@@ -2942,6 +2942,23 @@ mod tests {
         ] {
             std::fs::create_dir_all(crate::cache_layout::snapshot_dir(&repo_dir, name)).unwrap();
             assert_eq!(read_ref(&repo_dir, name), None, "{name} has no refs file");
+        }
+        // 40 digits in most repos, 64 where the git hash is `SHA256`.
+        for (digits, resolves) in [
+            (39, false),
+            (40, true),
+            (41, false),
+            (63, false),
+            (64, true),
+            (65, false),
+        ] {
+            let name = "a".repeat(digits);
+            std::fs::create_dir_all(crate::cache_layout::snapshot_dir(&repo_dir, &name)).unwrap();
+            assert_eq!(
+                read_ref(&repo_dir, &name).is_some(),
+                resolves,
+                "{digits} digits"
+            );
         }
     }
 
