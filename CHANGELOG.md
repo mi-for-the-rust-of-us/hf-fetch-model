@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`inspect --variant <NAME>`, and `diff --variant-a` / `--variant-b`,** read
+  a precision variant of the weights, such as `fp16`. As in `diffusers`, a
+  folder without the variant keeps its plain file, which a note says, and a
+  repo with no such file is an error naming the variants it has. Giving
+  `diff` the same repo twice compares its plain weights with a variant. In
+  the library: `FetchConfigBuilder::variant`,
+  `RepoSafetensors::variant_missing`, and
+  `inspect::inspect_repo_safetensors_cached_detailed_with_config`.
 - **`LeftOutFile::reason` says why a file was left out** (`LeftOutReason`:
   `NotInIndex`, `Variant`, `NotInPipeline`, `SecondCopy`), and
   `RepoSafetensors::pipeline_unread` says when a `model_index.json` could

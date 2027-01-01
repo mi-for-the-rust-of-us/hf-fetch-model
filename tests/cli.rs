@@ -3652,6 +3652,74 @@ fn inspect_cached_pipeline_names_each_reason() {
 }
 
 #[test]
+fn inspect_and_diff_read_the_variant_asked_for() {
+    let dir = temp_hf_home();
+    stage_pipeline_repo(dir.path());
+    let hf = |args: &[&str]| run(hf_fm().env("HF_HOME", dir.path()).args(args));
+
+    let (stdout, stderr, success) = hf(&[
+        "inspect",
+        "test-org/pipe",
+        "--cached",
+        "--variant",
+        "fp16",
+        "--json",
+    ]);
+    assert!(success, "inspect --variant should succeed: {stderr}");
+    let names: Vec<String> = parse_json(&stdout)
+        .as_array()
+        .expect("an array of files")
+        .iter()
+        .map(|f| f[0].as_str().expect("a file name").to_owned())
+        .collect();
+    assert_eq!(names, ["unet/diffusion_pytorch_model.fp16.safetensors"]);
+
+    let (_stdout, stderr, success) =
+        hf(&["inspect", "test-org/pipe", "--cached", "--variant", "fp8"]);
+    assert!(!success, "an unknown variant is refused");
+    assert!(
+        stderr.contains("variant \"fp8\" not found (the repository has fp16)"),
+        "got:\n{stderr}"
+    );
+
+    // The same repo twice: its plain weights against its fp16 ones.
+    let (stdout, stderr, success) = hf(&[
+        "diff",
+        "test-org/pipe",
+        "test-org/pipe",
+        "--cached",
+        "--variant-b",
+        "fp16",
+        "--json",
+    ]);
+    assert!(success, "diff --variant-b should succeed: {stderr}");
+    let diff = parse_json(&stdout);
+    assert_eq!(
+        diff.pointer("/only_a/0/name")
+            .and_then(serde_json::Value::as_str),
+        Some("plain")
+    );
+    assert_eq!(
+        diff.pointer("/only_b/0/name")
+            .and_then(serde_json::Value::as_str),
+        Some("half")
+    );
+}
+
+#[test]
+fn inspect_variant_conflicts_with_a_file_name() {
+    let (_stdout, stderr, success) = run(hf_fm().args([
+        "inspect",
+        "test-org/pipe",
+        "model.safetensors",
+        "--variant",
+        "fp16",
+    ]));
+    assert!(!success, "a file name already says which file to read");
+    assert!(stderr.contains("cannot be used with"), "got:\n{stderr}");
+}
+
+#[test]
 fn diff_help_shows_limit_flag() {
     let (stdout, stderr, success) = run(hf_fm().args(["diff", "--help"]));
     assert!(success, "diff --help failed: {stderr}");

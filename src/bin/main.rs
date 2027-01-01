@@ -407,6 +407,13 @@ See also: hf-fm list-families, hf-fm discover")]
         /// Git revision for model B.
         #[arg(long)]
         revision_b: Option<String>,
+        /// Precision variant of model A's weights, such as `fp16` (see `inspect --variant`).
+        #[arg(long, value_name = "NAME")]
+        variant_a: Option<String>,
+        /// Precision variant of model B's weights; give the same repo twice
+        /// to compare its plain weights with a variant of them.
+        #[arg(long, value_name = "NAME")]
+        variant_b: Option<String>,
         /// Authentication token (default: `HF_TOKEN`, else the token file `hf auth login` writes).
         #[arg(long)]
         token: Option<String>,
@@ -570,6 +577,14 @@ See also: hf-fm list-families, hf-fm discover")]
         /// Specific tensor file (`.safetensors` / `.gguf` / `.npz` / `.pth`),
         /// numeric index from `--list`, or omit for all.
         filename: Option<String>,
+        /// Read this precision variant of the weights, such as `fp16`, where the repo has it.
+        ///
+        /// In each folder, `model.fp16.safetensors` is read instead of
+        /// `model.safetensors`. As in `diffusers`, a folder without the
+        /// variant keeps its plain file and is named on stderr; a repo with
+        /// no such file at all is an error. Applies to the whole-repo view.
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["filename", "list", "pick"])]
+        variant: Option<String>,
         /// Git revision (branch, tag, or commit SHA).
         #[arg(long)]
         revision: Option<String>,
@@ -1270,6 +1285,8 @@ fn run(cli: Cli) -> Result<(), FetchError> {
             repo_b,
             revision_a,
             revision_b,
+            variant_a,
+            variant_b,
             token,
             cached,
             filter,
@@ -1283,6 +1300,8 @@ fn run(cli: Cli) -> Result<(), FetchError> {
             repo_b.as_str(),
             revision_a.as_deref(),
             revision_b.as_deref(),
+            variant_a.as_deref(),
+            variant_b.as_deref(),
             token.as_deref(),
             cached,
             filter.as_deref(),
@@ -1360,6 +1379,7 @@ fn run(cli: Cli) -> Result<(), FetchError> {
         Some(Commands::Inspect {
             repo_id,
             filename,
+            variant,
             revision,
             token,
             cached,
@@ -1378,6 +1398,7 @@ fn run(cli: Cli) -> Result<(), FetchError> {
         }) => run_inspect(
             repo_id.as_str(),
             filename.as_deref(),
+            variant.as_deref(),
             revision.as_deref(),
             token.as_deref(),
             cached,
@@ -5260,6 +5281,9 @@ fn print_selection_notes<T>(repo_id: Option<&str>, read: &inspect::RepoSafetenso
     if let Some(why) = &read.pipeline_unread {
         eprintln!("{}", pipeline_unread_note(repo_id, why));
     }
+    if let Some(note) = variant_missing_note(repo_id, &read.variant_missing) {
+        eprintln!("{note}");
+    }
 }
 
 /// The notes for `left_out`, one per reason, in the order of
@@ -5289,6 +5313,48 @@ const fn left_out_phrase(reason: inspect::LeftOutReason) -> &'static str {
         // EXPLICIT: `#[non_exhaustive]`; a later reason still gets a true phrase
         _ => "not read by the model's loader",
     }
+}
+
+/// The note naming the folders that lack the variant asked for, or `None`
+/// when every folder has it; `.` is worded as the repository root.
+fn variant_missing_note(repo_id: Option<&str>, folders: &[String]) -> Option<String> {
+    if folders.is_empty() {
+        return None;
+    }
+    let scope = repo_id.map_or_else(String::new, |r| format!(" of {r}"));
+    let names: Vec<&str> = folders
+        .iter()
+        // BORROW: explicit .as_str() instead of Deref coercion
+        .map(|f| if f == "." { "the root" } else { f.as_str() })
+        .collect();
+    Some(format!(
+        "Note: no file of this variant in {}{scope}; the weights there are used as they are",
+        names.join(", ")
+    ))
+}
+
+/// The library configuration for a repo-level read of `.safetensors`.
+///
+/// # Errors
+///
+/// Returns [`FetchError::InvalidPattern`] if the builder fails (it sets no
+/// pattern, so it should not).
+fn repo_read_config(
+    revision: Option<&str>,
+    token: Option<&str>,
+    variant: Option<&str>,
+) -> Result<FetchConfig, FetchError> {
+    let mut builder = FetchConfig::builder();
+    if let Some(revision) = revision {
+        builder = builder.revision(revision);
+    }
+    if let Some(token) = token {
+        builder = builder.token(token);
+    }
+    if let Some(variant) = variant {
+        builder = builder.variant(variant);
+    }
+    builder.build()
 }
 
 /// The note for a `model_index.json` that could not be read.
@@ -8236,27 +8302,24 @@ fn confirm_prompt(message: &str) -> bool {
 fn collect_repo_tensors(
     repo_id: &str,
     revision: Option<&str>,
+    variant: Option<&str>,
     token: Option<&str>,
     cached: bool,
 ) -> Result<HashMap<String, inspect::TensorInfo>, FetchError> {
+    let config = repo_read_config(revision, token, variant)?;
     let results: Vec<(String, inspect::SafetensorsHeaderInfo)> = if cached {
-        let detailed = inspect::inspect_repo_safetensors_cached_detailed(repo_id, revision)?;
+        let detailed =
+            inspect::inspect_repo_safetensors_cached_detailed_with_config(repo_id, &config)?;
         print_selection_notes(Some(repo_id), &detailed);
         detailed.shards
     } else {
-        // BORROW: explicit String::from for Option<&str> → Option<String>
-        let token = token.map(String::from);
-
         let rt = tokio::runtime::Runtime::new().map_err(|e| FetchError::Io {
             path: PathBuf::from("<runtime>"),
             source: e,
         })?;
-        // BORROW: explicit .as_deref() for Option<String> → Option<&str>
-        let remote_results = rt.block_on(inspect::inspect_repo_safetensors_detailed(
-            repo_id,
-            token.as_deref(),
-            revision,
-        ))?;
+        let remote_results = rt.block_on(
+            inspect::inspect_repo_safetensors_detailed_with_config(repo_id, &config),
+        )?;
         print_selection_notes(Some(repo_id), &remote_results);
         remote_results
             .shards
@@ -8290,6 +8353,8 @@ fn run_diff(
     repo_b: &str,
     revision_a: Option<&str>,
     revision_b: Option<&str>,
+    variant_a: Option<&str>,
+    variant_b: Option<&str>,
     token: Option<&str>,
     cached: bool,
     filter: Option<&str>,
@@ -8299,9 +8364,9 @@ fn run_diff(
     limit: Option<usize>,
     json: bool,
 ) -> Result<(), FetchError> {
-    let tensors_a = collect_repo_tensors(repo_a, revision_a, token, cached)
+    let tensors_a = collect_repo_tensors(repo_a, revision_a, variant_a, token, cached)
         .map_err(|e| enrich_gated_content_error(e, repo_a, token))?;
-    let tensors_b = collect_repo_tensors(repo_b, revision_b, token, cached)
+    let tensors_b = collect_repo_tensors(repo_b, revision_b, variant_b, token, cached)
         .map_err(|e| enrich_gated_content_error(e, repo_b, token))?;
 
     // Text mode only: report every empty repo up front with a friendly hint
@@ -9616,6 +9681,7 @@ fn run_diff_config(
 fn run_inspect(
     repo_id: &str,
     filename: Option<&str>,
+    variant: Option<&str>,
     revision: Option<&str>,
     token: Option<&str>,
     cached: bool,
@@ -9681,7 +9747,7 @@ fn run_inspect(
             .map_err(|e| enrich_gated_content_error(e, repo_id, token))
         }
         None => run_inspect_repo(
-            repo_id, revision, token, cached, json, filter, dtypes, group_by, limit, tree,
+            repo_id, revision, variant, token, cached, json, filter, dtypes, group_by, limit, tree,
             check_gpu, context,
         )
         .map_err(|e| enrich_gated_content_error(e, repo_id, token)),
@@ -11622,6 +11688,7 @@ fn compute_kv_inputs(
 fn run_inspect_repo(
     repo_id: &str,
     revision: Option<&str>,
+    variant: Option<&str>,
     token: Option<&str>,
     cached: bool,
     json: bool,
@@ -11647,7 +11714,9 @@ fn run_inspect_repo(
     // `print_multi_file_json`, which emits real per-tensor JSON. (v0.10.6
     // Symptom 2: `--json` was previously ignored on this path for sharded
     // repos, silently printing the human rollup instead.)
-    let use_shard_fast_path = !needs_aggregation && !json;
+    // The root index names the plain weights, so `--variant` bypasses it too.
+    let use_shard_fast_path = !needs_aggregation && !json && variant.is_none();
+    let config = repo_read_config(revision, token, variant)?;
 
     // KV bundle for `--context` (None when not requested, so no I/O on the
     // non-aggregation fast paths). Computed once and shared by both the cached
@@ -11664,7 +11733,8 @@ fn run_inspect_repo(
             return Ok(());
         }
 
-        let detailed = inspect::inspect_repo_safetensors_cached_detailed(repo_id, revision)?;
+        let detailed =
+            inspect::inspect_repo_safetensors_cached_detailed_with_config(repo_id, &config)?;
         print_selection_notes(None, &detailed);
         let results = detailed.shards;
         if results.is_empty() {
@@ -11725,11 +11795,8 @@ fn run_inspect_repo(
         }
     }
 
-    // BORROW: explicit .as_deref() for Option<String> → Option<&str>
-    let detailed = rt.block_on(inspect::inspect_repo_safetensors_detailed(
-        repo_id,
-        token.as_deref(),
-        revision,
+    let detailed = rt.block_on(inspect::inspect_repo_safetensors_detailed_with_config(
+        repo_id, &config,
     ))?;
     print_selection_notes(None, &detailed);
     let results = detailed.shards;

@@ -44,6 +44,8 @@ pub struct FetchConfig {
     pub(crate) include: Option<GlobSet>,
     /// Compiled exclude glob patterns. Matching files are skipped.
     pub(crate) exclude: Option<GlobSet>,
+    /// Precision variant of the weights to prefer, such as `fp16`.
+    pub(crate) variant: Option<String>,
     /// Number of files to download in parallel.
     pub(crate) concurrency: usize,
     /// Custom cache directory (overrides the default HF cache).
@@ -88,6 +90,7 @@ impl std::fmt::Debug for FetchConfig {
             .field("token", &self.token.as_ref().map(|_| "***"))
             .field("include", &self.include)
             .field("exclude", &self.exclude)
+            .field("variant", &self.variant)
             .field("concurrency", &self.concurrency)
             .field("output_dir", &self.output_dir)
             .field("timeout_per_file", &self.timeout_per_file)
@@ -155,6 +158,14 @@ impl FetchConfig {
         self.revision.as_deref()
     }
 
+    /// Returns the precision variant to prefer (see
+    /// [`FetchConfigBuilder::variant`]); `None` means the plain weights.
+    #[must_use]
+    pub fn variant(&self) -> Option<&str> {
+        // BORROW: explicit .as_deref() for Option<String> → Option<&str>
+        self.variant.as_deref()
+    }
+
     /// Returns the configured cache root (see
     /// [`FetchConfigBuilder::output_dir`]); `None` means the default `HF`
     /// cache.
@@ -172,6 +183,7 @@ pub struct FetchConfigBuilder {
     token: Option<String>,
     include_patterns: Vec<String>,
     exclude_patterns: Vec<String>,
+    variant: Option<String>,
     concurrency: Option<usize>,
     output_dir: Option<PathBuf>,
     timeout_per_file: Option<Duration>,
@@ -238,6 +250,21 @@ impl FetchConfigBuilder {
     pub fn exclude(mut self, pattern: &str) -> Self {
         // BORROW: explicit .to_owned() for &str → owned String
         self.exclude_patterns.push(pattern.to_owned());
+        self
+    }
+
+    /// Prefers a precision variant of the weights, such as `fp16`: in each
+    /// folder that has it, `model.fp16.safetensors` is read instead of
+    /// `model.safetensors`. As in `diffusers`, a folder without the variant
+    /// keeps its plain file, and a repository with no such file at all is an
+    /// error.
+    ///
+    /// Used by the repo-level inspectors that take a [`FetchConfig`], such as
+    /// [`inspect_repo_safetensors_detailed_with_config`](crate::inspect_repo_safetensors_detailed_with_config).
+    #[must_use]
+    pub fn variant(mut self, name: &str) -> Self {
+        // BORROW: explicit .to_owned() for &str → owned String
+        self.variant = Some(name.to_owned());
         self
     }
 
@@ -410,6 +437,7 @@ impl FetchConfigBuilder {
             token: self.token,
             include,
             exclude,
+            variant: self.variant,
             concurrency: self.concurrency.unwrap_or(4),
             output_dir: self.output_dir,
             timeout_per_file: self.timeout_per_file,

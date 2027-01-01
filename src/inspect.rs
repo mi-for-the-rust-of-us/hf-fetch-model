@@ -349,6 +349,11 @@ pub struct RepoSafetensors<T> {
     /// one: it is gated, or malformed. The repository was then read as if it
     /// were not a pipeline, so files outside it may be counted.
     pub pipeline_unread: Option<String>,
+    /// Folders with no file of the variant asked for
+    /// ([`FetchConfigBuilder::variant`](crate::FetchConfigBuilder::variant)),
+    /// whose other weights were read instead; `.` is the repository root.
+    /// Empty when no variant was asked for.
+    pub variant_missing: Vec<String>,
 }
 
 /// `PEFT` adapter configuration parsed from `adapter_config.json`.
@@ -514,6 +519,8 @@ struct HubAccess<'a> {
     revision: Option<&'a str>,
     /// Root of the cache-first lookup; `None` means the default `HF` cache.
     cache_root: Option<&'a Path>,
+    /// Variant a repo-level read prefers; `None` means the plain weights.
+    variant: Option<&'a str>,
 }
 
 impl<'a> HubAccess<'a> {
@@ -523,16 +530,18 @@ impl<'a> HubAccess<'a> {
             token,
             revision,
             cache_root: None,
+            variant: None,
         }
     }
 
-    /// A `_with_config` twin's access: `config`'s token, revision and output
-    /// directory. Every other setting of `config` is ignored.
+    /// A `_with_config` twin's access: `config`'s token, revision, output
+    /// directory and variant. Every other setting of `config` is ignored.
     fn from_config(config: &'a FetchConfig) -> Self {
         Self {
             token: config.token(),
             revision: config.revision(),
             cache_root: config.output_dir(),
+            variant: config.variant(),
         }
     }
 
@@ -1716,8 +1725,8 @@ pub async fn inspect_repo_safetensors(
         .map(|r| r.shards)
 }
 
-/// [`inspect_repo_safetensors`], with the token, the revision and the cache
-/// directory taken from `config`.
+/// [`inspect_repo_safetensors`], with the token, the revision, the cache
+/// directory and (since v0.14.4) the variant taken from `config`.
 ///
 /// Each shard's cache-first lookup reads [`FetchConfig::output_dir`] as the
 /// cache root, so shards downloaded with the same `config` are found there
@@ -1805,6 +1814,7 @@ async fn inspect_repo_safetensors_with_access(
         shards,
         left_out: selection.left_out,
         pipeline_unread: selection.pipeline_unread,
+        variant_missing: selection.variant_missing,
     })
 }
 
@@ -1823,6 +1833,8 @@ async fn inspect_repo_safetensors_with_access(
 /// Returns [`FetchError::RepoNotFound`] if the Hub reports the repo missing.
 /// Returns [`FetchError::Io`] if a cached index cannot be read.
 /// Returns [`FetchError::SafetensorsHeader`] if a shard index is malformed.
+/// Returns [`FetchError::InvalidArgument`] if no file has the variant asked
+/// for.
 async fn select_from_hub(
     repo_id: &str,
     files: &[crate::repo::RepoFile],
@@ -1833,7 +1845,10 @@ async fn select_from_hub(
         // BORROW: explicit .clone() — the selection takes owned names
         .map(|f| (f.filename.clone(), f.size))
         .collect();
-    let mut facts = Facts::default();
+    let mut facts = Facts {
+        variant: access.variant,
+        ..Facts::default()
+    };
     let mut pipeline_unread = None;
     if files.iter().any(|f| f.filename.ends_with(".safetensors"))
         && files
@@ -1954,6 +1969,8 @@ async fn inspect_shards(
                 token: tok.as_deref(),
                 revision: rev.as_deref(),
                 cache_root: root.as_deref(),
+                // One file is read by name here; the variant chose it earlier
+                variant: None,
             };
             // Range stats aren't part of this multi-file listing's shape
             // (only the per-file `Cached`/`Remote` provenance is); the
@@ -2260,7 +2277,38 @@ pub fn inspect_repo_safetensors_cached_detailed(
     repo_id: &str,
     revision: Option<&str>,
 ) -> Result<RepoSafetensors<(String, SafetensorsHeaderInfo)>, FetchError> {
-    inspect_repo_safetensors_cached_in(&cache::hf_cache_dir()?, repo_id, revision)
+    inspect_repo_safetensors_cached_in(&cache::hf_cache_dir()?, repo_id, revision, None)
+}
+
+/// [`inspect_repo_safetensors_cached_detailed`], with the revision, the cache
+/// directory and the variant taken from `config`. Its other settings are
+/// ignored.
+///
+/// # Blocking I/O
+///
+/// As [`inspect_repo_safetensors_cached`]: wrap in
+/// [`tokio::task::spawn_blocking`] in async contexts.
+///
+/// # Errors
+///
+/// Returns [`FetchError::Io`] if the cache directory, a shard or the index
+/// cannot be read.
+/// Returns [`FetchError::SafetensorsHeader`] if any header or the shard
+/// index is malformed.
+/// Returns [`FetchError::InvalidArgument`] if no cached file has the variant
+/// asked for.
+pub fn inspect_repo_safetensors_cached_detailed_with_config(
+    repo_id: &str,
+    config: &FetchConfig,
+) -> Result<RepoSafetensors<(String, SafetensorsHeaderInfo)>, FetchError> {
+    let default_root;
+    let cache_dir = if let Some(dir) = config.output_dir() {
+        dir
+    } else {
+        default_root = cache::hf_cache_dir()?;
+        default_root.as_path()
+    };
+    inspect_repo_safetensors_cached_in(cache_dir, repo_id, config.revision(), config.variant())
 }
 
 /// Body of [`inspect_repo_safetensors_cached_detailed`], reading the cache
@@ -2269,11 +2317,13 @@ fn inspect_repo_safetensors_cached_in(
     cache_dir: &Path,
     repo_id: &str,
     revision: Option<&str>,
+    variant: Option<&str>,
 ) -> Result<RepoSafetensors<(String, SafetensorsHeaderInfo)>, FetchError> {
     let empty = RepoSafetensors {
         shards: Vec::new(),
         left_out: Vec::new(),
         pipeline_unread: None,
+        variant_missing: Vec::new(),
     };
     let rev = revision.unwrap_or("main");
     let repo_dir = cache_layout::repo_dir(cache_dir, repo_id);
@@ -2297,7 +2347,7 @@ fn inspect_repo_safetensors_cached_in(
         paths.insert(name.clone(), path);
         listing.push((name, size));
     }
-    let selection = select_from_cache(repo_id, &listing, &paths)?;
+    let selection = select_from_cache(repo_id, &listing, &paths, variant)?;
 
     let mut shards = Vec::with_capacity(selection.kept.len());
     for name in selection.kept {
@@ -2311,6 +2361,7 @@ fn inspect_repo_safetensors_cached_in(
         shards,
         left_out: selection.left_out,
         pipeline_unread: selection.pipeline_unread,
+        variant_missing: selection.variant_missing,
     })
 }
 
@@ -2321,10 +2372,12 @@ fn inspect_repo_safetensors_cached_in(
 ///
 /// Returns [`FetchError::Io`] if an index file cannot be read.
 /// Returns [`FetchError::SafetensorsHeader`] if a shard index is malformed.
+/// Returns [`FetchError::InvalidArgument`] if no file has `variant`.
 fn select_from_cache(
     repo_id: &str,
     listing: &[(String, Option<u64>)],
     paths: &HashMap<String, PathBuf>,
+    variant: Option<&str>,
 ) -> Result<Selection, FetchError> {
     let read = |path: &PathBuf| {
         std::fs::read_to_string(path).map_err(|e| FetchError::Io {
@@ -2333,7 +2386,10 @@ fn select_from_cache(
             source: e,
         })
     };
-    let mut facts = Facts::default();
+    let mut facts = Facts {
+        variant,
+        ..Facts::default()
+    };
     let mut pipeline_unread = None;
     if let Some(path) = paths.get(select::PIPELINE_INDEX_FILENAME) {
         match Pipeline::parse(&read(path)?, repo_id) {
@@ -3698,7 +3754,8 @@ mod tests {
         );
 
         let result =
-            super::inspect_repo_safetensors_cached_in(root.path(), "org/model", None).unwrap();
+            super::inspect_repo_safetensors_cached_in(root.path(), "org/model", None, None)
+                .unwrap();
         // BORROW: explicit .as_str() to compare names as &str
         let names: Vec<&str> = result.shards.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, GPT_OSS_SHARDS);
@@ -3744,7 +3801,8 @@ mod tests {
         );
 
         let result =
-            super::inspect_repo_safetensors_cached_in(root.path(), "org/model", None).unwrap();
+            super::inspect_repo_safetensors_cached_in(root.path(), "org/model", None, None)
+                .unwrap();
         assert_eq!(result.shards.len(), 2);
         assert_eq!(result.left_out, Vec::<super::LeftOutFile>::new());
     }
@@ -3771,8 +3829,8 @@ mod tests {
             b"not json",
         );
 
-        let err =
-            super::inspect_repo_safetensors_cached_in(root.path(), "org/model", None).unwrap_err();
+        let err = super::inspect_repo_safetensors_cached_in(root.path(), "org/model", None, None)
+            .unwrap_err();
         assert!(
             matches!(err, FetchError::SafetensorsHeader { ref filename, .. }
                 if filename == "model.safetensors.index.json"),
@@ -3800,7 +3858,8 @@ mod tests {
         );
 
         let result =
-            super::inspect_repo_safetensors_cached_in(root.path(), "org/model", None).unwrap();
+            super::inspect_repo_safetensors_cached_in(root.path(), "org/model", None, None)
+                .unwrap();
         // BORROW: explicit .as_str() to compare names as &str
         let names: Vec<&str> = result.shards.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["original/model.safetensors"]);
@@ -3837,7 +3896,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         stage_pipeline(root.path(), TWO_COMPONENTS);
         let result =
-            super::inspect_repo_safetensors_cached_in(root.path(), "org/pipe", None).unwrap();
+            super::inspect_repo_safetensors_cached_in(root.path(), "org/pipe", None, None).unwrap();
         // BORROW: explicit .as_str() to compare names as &str
         let names: Vec<&str> = result.shards.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(
@@ -3852,12 +3911,41 @@ mod tests {
     }
 
     #[test]
+    fn a_cached_variant_is_read_through_a_config() {
+        let root = tempfile::tempdir().unwrap();
+        stage_pipeline(root.path(), TWO_COMPONENTS);
+        let read = |variant: &str| {
+            let config = FetchConfig::builder()
+                .output_dir(root.path().to_path_buf())
+                .variant(variant)
+                .build()
+                .unwrap();
+            super::inspect_repo_safetensors_cached_detailed_with_config("org/pipe", &config)
+        };
+        let result = read("fp16").unwrap();
+        // BORROW: explicit .as_str() to compare names as &str
+        let names: Vec<&str> = result.shards.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "unet/diffusion_pytorch_model-00001-of-00001.safetensors",
+                "vae/model.fp16.safetensors"
+            ]
+        );
+        assert_eq!(result.variant_missing, ["unet"]);
+        assert!(matches!(
+            read("bf16").unwrap_err(),
+            FetchError::InvalidArgument(_)
+        ));
+    }
+
+    #[test]
     fn a_malformed_model_index_is_reported_not_fatal() {
         // `inspect` read such a repo before v0.14.4, so it still must.
         let root = tempfile::tempdir().unwrap();
         stage_pipeline(root.path(), b"{ not json");
         let result =
-            super::inspect_repo_safetensors_cached_in(root.path(), "org/pipe", None).unwrap();
+            super::inspect_repo_safetensors_cached_in(root.path(), "org/pipe", None, None).unwrap();
         assert!(result.pipeline_unread.is_some());
         assert!(
             result
@@ -3885,8 +3973,8 @@ mod tests {
             "unet/diffusion_pytorch_model.safetensors.index.json",
             b"not json",
         );
-        let err =
-            super::inspect_repo_safetensors_cached_in(root.path(), "org/pipe", None).unwrap_err();
+        let err = super::inspect_repo_safetensors_cached_in(root.path(), "org/pipe", None, None)
+            .unwrap_err();
         assert!(
             err.to_string()
                 .contains("unet/diffusion_pytorch_model.safetensors.index.json"),
