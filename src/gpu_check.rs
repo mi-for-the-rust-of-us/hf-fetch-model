@@ -463,6 +463,7 @@ fn mla_kv_cache_bytes(
 ) -> (Option<u64>, KvCachePath) {
     let skipped = |reason| (None, KvCachePath::MlaSkipped { reason });
 
+    // BORROW: explicit .as_deref() for Option<String> → &str
     let model_type = cfg.model_type.as_deref().unwrap_or_default();
     let has_indexer = MLA_INDEXED_TYPES.contains(&model_type);
     if !has_indexer && !MLA_LATENT_TYPES.contains(&model_type) {
@@ -480,6 +481,7 @@ fn mla_kv_cache_bytes(
     // A listed type can still ship a config with another layout.
     let plain_layers = cfg.layer_types.as_ref().is_none_or(|types| {
         types.iter().all(|t| {
+            // BORROW: explicit .as_str() to match on the String
             matches!(
                 t.as_str(),
                 "attention" | "full_attention" | "indexed_attention" | "deepseek_sparse_attention"
@@ -492,11 +494,18 @@ fn mla_kv_cache_bytes(
         return skipped("layers of several kinds");
     }
 
+    // Re-quantized GLM-5 and DeepSeek-V3.2 repos can carry an older model type.
+    // Engines then disagree: some go by the type, others by the indexer fields.
+    let states_indexer = cfg.index_head_dim.is_some_and(|d| d > 0) || cfg.indexer_types.is_some();
+    if !has_indexer && states_indexer {
+        return skipped("config.json has an indexer its model type lacks");
+    }
+
     let indexer = if has_indexer {
         let Some(dim) = cfg.index_head_dim else {
             return skipped(missing_dims);
         };
-        let Some(own) = own_indexer_layers(cfg.indexer_types.as_deref(), layers) else {
+        let Some(own) = own_indexer_layers(cfg, model_type, layers) else {
             return skipped("unknown indexer layout");
         };
         Some(MlaIndexer { dim, layers: own })
@@ -517,17 +526,25 @@ fn mla_kv_cache_bytes(
 
 /// Counts the layers, among the first `layers`, that run their own indexer.
 ///
-/// Every layer does when `types` is absent. Returns `None` when `types` is
-/// shorter than the model or holds a mode other than `"full"` / `"shared"`.
-fn own_indexer_layers(types: Option<&[String]>, layers: u32) -> Option<u32> {
-    let Some(types) = types else {
-        return Some(layers);
+/// Every layer does when `indexer_types` is absent, except in Hy4, which
+/// defaults to a period, and in a config that states one (`index_topk_freq`):
+/// engines do not read those alike, so the answer is `None`. It is `None` too
+/// when the list is shorter than the model or holds a mode other than `"full"`
+/// / `"shared"`.
+fn own_indexer_layers(cfg: &ModelConfig, model_type: &str, layers: u32) -> Option<u32> {
+    let Some(types) = &cfg.indexer_types else {
+        let periodic = matches!(model_type, "hy_v4" | "hy_v4_vl")
+            || cfg.index_topk_freq.is_some_and(|freq| freq > 1);
+        return (!periodic).then_some(layers);
     };
     let modes = types.get(..usize::try_from(layers).ok()?)?;
     let mut own = 0u32;
+    // EXPLICIT: an unknown mode returns early; a fold would hide it.
     for mode in modes {
+        // BORROW: explicit .as_str() to match on the String
         match mode.as_str() {
             "full" => own = own.saturating_add(1),
+            // EXPLICIT: a shared layer caches no indexer key.
             "shared" => {}
             _ => return None,
         }
@@ -1479,6 +1496,59 @@ mod tests {
                 }),
             }
         );
+    }
+
+    #[test]
+    fn kv_mla_every_listed_type_is_sized() {
+        // Spelled out rather than read from the lists, so that a type dropped
+        // from one, or moved to the other, fails here.
+        for model_type in [
+            "axk1",
+            "deepseek_v2",
+            "deepseek_v3",
+            "glm4_moe_lite",
+            "kimi_k2",
+            "mistral4",
+            "sarvam_mla",
+            "youtu",
+        ] {
+            let (bytes, _) = kv_cache_bytes(&mla_model(model_type, 2), 10, 2);
+            assert_eq!(bytes, Some(2 * 576 * 10 * 2), "{model_type}");
+        }
+        for model_type in ["axk2", "deepseek_v32", "glm_moe_dsa", "hy_v4", "hy_v4_vl"] {
+            let mut c = mla_model(model_type, 2);
+            c.index_head_dim = Some(128);
+            c.indexer_types = Some(vec!["full".to_owned(), "shared".to_owned()]);
+            let (bytes, _) = kv_cache_bytes(&c, 10, 2);
+            assert_eq!(bytes, Some((2 * 576 + 128) * 10 * 2), "{model_type}");
+        }
+    }
+
+    #[test]
+    fn kv_mla_skips_an_indexer_the_model_type_lacks() {
+        // A GLM-5 or DeepSeek-V3.2 checkpoint republished as `deepseek_v3`.
+        let reason = "config.json has an indexer its model type lacks";
+        let mut c = mla_model("deepseek_v3", 2);
+        c.index_head_dim = Some(128);
+        assert_eq!(mla_skip_reason(&c), reason);
+        let mut c = mla_model("deepseek_v3", 2);
+        c.indexer_types = Some(vec!["full".to_owned(), "shared".to_owned()]);
+        assert_eq!(mla_skip_reason(&c), reason);
+    }
+
+    #[test]
+    fn kv_mla_skips_a_periodic_indexer_without_its_list() {
+        let mut c = mla_model("hy_v4", 2);
+        c.index_head_dim = Some(128);
+        assert_eq!(mla_skip_reason(&c), "unknown indexer layout");
+        let mut c = mla_model("deepseek_v32", 2);
+        c.index_head_dim = Some(128);
+        c.index_topk_freq = Some(4);
+        assert_eq!(mla_skip_reason(&c), "unknown indexer layout");
+        // A period of 1 is every layer.
+        c.index_topk_freq = Some(1);
+        let (bytes, _) = kv_cache_bytes(&c, 10, 2);
+        assert_eq!(bytes, Some(2 * (576 + 128) * 10 * 2));
     }
 
     #[test]

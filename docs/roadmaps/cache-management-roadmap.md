@@ -1491,7 +1491,7 @@ Run on 2027-01-01 with `transformers` 5.27.1: a tiny random model of each archit
 
 - `llama.cpp` (read at `7f5d680`) caches the same vector, with no separate value, and an indexer key on the same layers. A GGUF converted before it knew about MLA gets a full cache.
 - vLLM sizes MLA as a single key head of `kv_lora_rank + qk_rope_head_dim`, unless `VLLM_MLA_DISABLE` is set.
-- `transformers` has cached the vector only since a release between 5.10 and 5.15. Version 5.1.0 was measured caching every head in full, which for DeepSeek-V3 is 71 times more.
+- `transformers` has cached the vector only since 5.15, or 5.18 for the models with an indexer. Version 5.1.0 was measured caching every head in full, which for DeepSeek-V3 is 71 times more.
 
 #### Plan
 
@@ -1522,6 +1522,18 @@ Run with the `plan-in-a-pr` skill: this section is the first commit, on the `pla
 
 **Out of scope:** the extra prediction layers (`num_nextn_predict_layers`), which engines cache only for speculative decoding; hybrid models that use MLA on some layers, and Mistral Large 4 (both in v0.14.7); quantized KV caches; and GGUF-only repos, which have no `config.json` to read.
 
+#### As implemented
+
+The plan held, with `index_topk_freq` read as well. **The review** (commit 4, by a fresh subagent with the sources as the reference and about 2,080 published configs) found the formula right for every official repo it checked, and these to fix:
+
+1. **A cache counted too small, without a word,** for re-quantized repos whose `model_type` has no indexer but whose config does: a pruned DeepSeek-V3.2 and GLM-5.1 and 5.2 quants, published as `deepseek_v3` or `deepseek_v2`. Engines disagree on them, so they are skipped with that reason.
+2. **The `transformers` version was wrong for the models with an indexer:** 5.18, not 5.15.
+3. **An absent `indexer_types` does not always mean every layer.** Hy4 defaults to a period, and a config can state one. Both are skipped.
+4. **`dtype`, the newer name of `torch_dtype`, was not read.** Older than this release; Sarvam-105B was sized at half its stated precision.
+5. **No test held the list of model types.** One does now.
+
+Left as it is: a config that gives its indexer layout only as `index_topk_pattern` is counted as if every layer had one, which overestimates.
+
 ---
 
 ### v0.14.7 — The KV cache of MLA models with mixed layers
@@ -1541,7 +1553,7 @@ Run with the `plan-in-a-pr` skill: this section is the first commit, on the `pla
 
 **The linear-attention layers** keep a fixed state that does not grow with context. It is shown on its own line, as for the Mamba hybrids: computed if the measurement settles its size, `excluded` otherwise.
 
-**Engines can differ.** `llama.cpp` and vLLM are read for each model before its figure is printed, as they were for MiniCPM3, which stays skipped because they disagree.
+**Engines can differ.** `llama.cpp` and vLLM are read for each model before its figure is printed, because they can disagree: MiniCPM3 stays skipped, since `llama.cpp` and `transformers` cache it differently.
 
 ---
 

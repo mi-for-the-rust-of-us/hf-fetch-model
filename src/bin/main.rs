@@ -9737,6 +9737,11 @@ fn build_config_diff_rows(
             opt_vec_to_string(b.indexer_types.as_deref()),
         ),
         row(
+            "index_topk_freq",
+            opt_to_string(a.index_topk_freq.as_ref()),
+            opt_to_string(b.index_topk_freq.as_ref()),
+        ),
+        row(
             "layer_types",
             opt_vec_to_string(a.layer_types.as_deref()),
             opt_vec_to_string(b.layer_types.as_deref()),
@@ -16126,7 +16131,7 @@ mod tests {
         let a = base_model_config();
         let b = base_model_config();
         let rows = build_config_diff_rows(&a, &b);
-        assert_eq!(rows.len(), 25, "one row per ModelConfig field");
+        assert_eq!(rows.len(), 26, "one row per ModelConfig field");
         assert_eq!(rows.iter().filter(|r| r.differs).count(), 0);
     }
 

@@ -364,10 +364,10 @@ The estimate is **parameter-driven, not a per-model lookup table** — it applie
 
 **Known limitations** — all flagged in the output, none silent:
 
-- **The MLA figure assumes an engine that caches the compressed vector.** `llama.cpp`, vLLM and `transformers` 5.15 or later do. Earlier `transformers` releases cache every head in full, which for DeepSeek-V3 is 71 times more; so does `llama.cpp` with a GGUF converted before it supported MLA.
-- **Other MLA models are skipped.** MiniCPM3, Kimi-Linear, Ling-3.0 and Mistral Large 4, among others, lay their cache out differently, or differently from one engine to the next. They print `KV cache: skipped (MLA / latent attention: …)` with the reason, and the verdict falls back to the weights alone.
+- **The MLA figure assumes an engine that caches the compressed vector.** `llama.cpp` and vLLM do, for the models they support, and so does `transformers` since 5.15 (5.18 for the models with an indexer). Earlier `transformers` releases cache every head in full, which for DeepSeek-V3 is 71 times more; so does `llama.cpp` with a GGUF converted before it supported MLA.
+- **Other MLA models are skipped.** MiniCPM3, Kimi-Linear, Ling-3.0 and Mistral Large 4, among others, lay their cache out differently, or differently from one engine to the next. So are some re-quantized repos whose config has an indexer that its `model_type` lacks. They print `KV cache: skipped (MLA / latent attention: …)` with the reason, and the verdict falls back to the weights alone.
 - **Mixed sliding-window is approximate** (within a few percent): the Gemma blend models the *count* of local vs global layers, not their exact positions in the stack.
-- **KV dtype is assumed equal to the activation dtype.** The KV element size comes from the config's `torch_dtype` (bf16 / fp16 = 2 bytes), independent of weight quantization. If you run an FP8 / Q4 KV cache to fit more context, the real figure is smaller — so treat the reported number as a safe upper bound.
+- **KV dtype is assumed equal to the activation dtype.** The KV element size comes from the config's `torch_dtype` or `dtype` (bf16 / fp16 = 2 bytes), independent of weight quantization. If you run an FP8 / Q4 KV cache to fit more context, the real figure is smaller — so treat the reported number as a safe upper bound.
 - **Non-Mamba2 recurrent state is excluded.** For Qwen3-Next (Gated DeltaNet) and Jamba (Mamba1) the *attention* KV is correct, but the recurrent state is labeled `excluded (small, constant)` rather than computed — it is tens of MiB and constant in context, so it never flips a consumer-GPU verdict.
 
 ### What fraction of a GGUF file is the MoE expert weights?
