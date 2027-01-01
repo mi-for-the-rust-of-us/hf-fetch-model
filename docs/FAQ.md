@@ -62,6 +62,7 @@ A living list of the questions we and our early users have actually run into. If
   - [Which quant of a model fits my GPU?](#which-quant-of-a-model-fits-my-gpu)
   - [How reliable is `quants`'s sibling-repo discovery?](#how-reliable-is-quantss-sibling-repo-discovery)
   - [How do I list only the weight files in a repo, not the tokenizer and README?](#how-do-i-list-only-the-weight-files-in-a-repo-not-the-tokenizer-and-readme)
+  - [Why does `--preset safetensors` leave out some `.safetensors` files?](#why-does---preset-safetensors-leave-out-some-safetensors-files)
   - [Why did `list-files` say "509 GiB total" for a repo I'd never download in full?](#why-did-list-files-say-509-gib-total-for-a-repo-id-never-download-in-full)
   - [How do I see what is already cached locally?](#how-do-i-see-what-is-already-cached-locally)
 - [Cache location and management](#cache-location-and-management)
@@ -402,6 +403,19 @@ hf-fm list-files google/gemma-scope-2b-pt-transcoders --preset npz
 ```
 
 The presets bundle the weight extension plus the common config files (`*.json`, `*.txt`, and for `npz` the `config.yaml` GemmaScope uses). Available presets are `safetensors`, `gguf`, `npz`, `pth`, and `config-only` — `hf-fm list-files --help` shows the full list.
+
+### Why does `--preset safetensors` leave out some `.safetensors` files?
+
+Because they repeat the model, or its pipeline does not use them. Many repos hold the same weights in two precisions, in two layouts, or both as a pipeline and as one file: all of SDXL's `.safetensors` files come to 32.82 GiB, for a model that loads from 13.24. Since v0.14.4 the preset downloads one copy and names the others, with the reason:
+
+```
+$ hf-fm stabilityai/stable-diffusion-xl-base-1.0 --preset safetensors --dry-run
+Left out 5 files (6.62 GiB) holding another variant of the weights: text_encoder/model.fp16.safetensors, text_encoder_2/model.fp16.safetensors, unet/diffusion_pytorch_model.fp16.safetensors and 2 more
+Left out 3 files (12.97 GiB) not read by the pipeline in model_index.json: sd_xl_base_1.0.safetensors, sd_xl_base_1.0_0.9vae.safetensors, sd_xl_offset_example-lora_1.0.safetensors
+Hint: add --filter "*.safetensors" to include every file
+```
+
+Three ways to choose otherwise: `--filter "*.safetensors"` downloads them all, `--filter` with a narrower pattern (`"sd_xl_base_1.0.safetensors"`) adds just that file, and `--variant fp16` takes the half-precision weights instead of the full ones, 6.62 GiB here. ComfyUI and similar tools often want the single-file checkpoint: add it with `--filter`, or fetch it alone with `hf-fm download-file`. The exact rules are in the [CLI reference](cli-reference.md#what---preset-safetensors-leaves-out).
 
 ### Why did `list-files` say "509 GiB total" for a repo I'd never download in full?
 

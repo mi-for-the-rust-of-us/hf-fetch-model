@@ -59,7 +59,8 @@ hf-fetch-model   (the library; the hf-fm CLI is behind feature "cli")
 |--------|-----------|------|
 | `lib.rs` | public | Top-level download functions and re-exports, including the eight cache-first `inspect` entry points that take a repo id and their `_with_config` twins |
 | `config` | public | `FetchConfig` builder and `Filter` presets |
-| `plan` | public | `DownloadPlan`, `FilePlan`, plan-to-config optimization |
+| `plan` | public | `DownloadPlan`, `DetailedPlan`, `FilePlan`, plan-to-config optimization, and the one function that decides which files a download holds (`choose_files`, used by the plan, the download and `status`) |
+| `select` | private | Which `.safetensors` files hold the model and which repeat it: pure rules over a listing and the parsed index files, one set for reports and a wider one for downloads |
 | `download` | public | Download orchestration, `DownloadOutcome` |
 | `repo` | public | Repository file listing via the HF API |
 | `discover` | public | Search, model card, README fetch, `GateStatus`, family and quant-sibling discovery |

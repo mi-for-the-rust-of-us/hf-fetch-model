@@ -48,6 +48,21 @@ hf-fetch-model sets a 30-second connect timeout on its own two HTTP clients (`bu
 
 ---
 
+## Which weight files a preset downloads
+
+`huggingface_hub`'s `snapshot_download` fetches every file its patterns allow, so `allow_patterns="*.safetensors"` downloads a model as many times as its repo stores it. The libraries on top choose better, each for the repos it loads: `diffusers` reads `model_index.json` and takes one variant, and `transformers` follows the shard index.
+
+hf-fetch-model's `--preset safetensors` makes that choice for any repo (since v0.14.4; [rules](cli-reference.md#what---preset-safetensors-leaves-out)). For a pipeline it picks the `.safetensors` files `DiffusionPipeline.download` picks. The two were compared on 2027-01-01 against `diffusers` 0.44.0, on 89 popular pipelines and 47 variants of them: the same files in all 136 cases.
+
+It departs from the loaders in two places, on purpose:
+
+- **The shard index does not limit a download.** `transformers` loads only what the index names, but many repos keep parts of the model beside it that other code reads, such as `mtp.safetensors`. Reports (`inspect <repo>`, `diff`) do follow the index.
+- **An unreadable `model_index.json` does not stop a download.** hf-fetch-model says so and treats the repo as an ordinary one.
+
+**Files:** `select.rs` (`select_for_download`), `plan.rs` (`choose_files`).
+
+---
+
 ## Removed in the October 2026 review
 
 Three entries from the April 2026 review no longer describe a difference:

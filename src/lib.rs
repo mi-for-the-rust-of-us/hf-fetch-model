@@ -83,11 +83,14 @@
 //! Sharded repos (those with `model.safetensors.index.json`) work
 //! transparently: [`inspect_repo_safetensors`] reads every shard's header in
 //! parallel and returns a flat per-file result list, and
-//! [`fetch_shard_index`] reads the index alone. Since v0.14.3 a repo-level
-//! read follows the index: a `.safetensors` file it does not name, such as
-//! the second copy of the weights `openai/gpt-oss-20b` keeps in `original/`,
-//! is left out, and [`inspect_repo_safetensors_detailed`] returns those
-//! files in a [`RepoSafetensors`] beside the shards. These seven, and the
+//! [`fetch_shard_index`] reads the index alone. A repo-level read counts each
+//! weight once: it reads the files `transformers` or `diffusers` would load,
+//! following the shard index (v0.14.3), a pipeline's `model_index.json` and
+//! the plain file rather than a variant beside it (v0.14.4). The others, such
+//! as the second copy of the weights `openai/gpt-oss-20b` keeps in
+//! `original/`, are left out, and [`inspect_repo_safetensors_detailed`]
+//! returns them in a [`RepoSafetensors`] beside the shards, each with its
+//! [`LeftOutReason`]. These seven, and the
 //! `config.json` / `adapter_config.json` readers [`fetch_model_config`] and
 //! [`fetch_adapter_config`], each have a `_with_config` twin (v0.12.3; v0.14.3
 //! for [`inspect_repo_safetensors_detailed`]) that
@@ -215,7 +218,9 @@
 //! file counts; [`cache::repo_status`] gives a per-file `Complete` / `Partial` /
 //! `Missing` / `Excluded` breakdown for one repo (since v0.10.5, partials are
 //! attributed per-file via each file's own `blobs/<sha256>.chunked.part` temp
-//! blob rather than a repo-level heuristic); [`cache::verify_cache`] re-checks
+//! blob rather than a repo-level heuristic), and
+//! [`cache::repo_status_with_config`] gives it for one download's
+//! [`FetchConfig`] (v0.14.4); [`cache::verify_cache`] re-checks
 //! `SHA256` digests of cached files against `HuggingFace` LFS metadata; and
 //! [`cache::find_partial_files`] locates `.chunked.part` orphans from
 //! interrupted downloads.

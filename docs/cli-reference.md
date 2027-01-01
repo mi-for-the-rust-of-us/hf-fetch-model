@@ -118,8 +118,31 @@ In non-TTY contexts (pipes, CI), periodic progress lines are emitted to stderr i
 A warning is emitted when `--filter` duplicates a pattern already included by `--preset`:
 
 ```
-warning: --filter "*.safetensors" is redundant with --preset safetensors
+warning: --filter "*.json" is redundant with --preset safetensors
 ```
+
+### What `--preset safetensors` leaves out
+
+Many repos hold the same weights more than once. Since v0.14.4 the preset downloads one copy, and names on stderr what it leaves out:
+
+- **Another precision.** `model.fp16.safetensors` beside `model.safetensors`, in the same folder. `--variant fp16` takes that file and leaves the plain one.
+- **What a `diffusers` pipeline does not use.** In a repo with a `model_index.json`, the files without a standard weight name (`model*`, `diffusion_pytorch_model*`), such as the single-file checkpoints at the root. `diffusers` does not download them either. A component folder that holds only other names is kept whole.
+- **A second copy of the root weights.** A root `consolidated*.safetensors`, or the `original/` folder, when its total size is within 1% of the root weights'.
+
+```sh
+# 13.24 GiB; every .safetensors file would be 32.82 GiB
+hf-fm stabilityai/stable-diffusion-xl-base-1.0 --preset safetensors --dry-run
+
+# 6.62 GiB: the fp16 files
+hf-fm stabilityai/stable-diffusion-xl-base-1.0 --preset safetensors --variant fp16 --dry-run
+
+# Every .safetensors file, as before v0.14.4
+hf-fm stabilityai/stable-diffusion-xl-base-1.0 --preset safetensors --filter "*.safetensors" --dry-run
+```
+
+A file that matches a `--filter` of your own is always downloaded, so `--filter "original/*"` brings back that folder alone; `--exclude` still wins over everything. A shard index is not consulted: many repos keep real parts of the model beside an index that does not name them, such as `mtp.safetensors`, and those are downloaded. When `model_index.json` cannot be read (a gated repo without a token), a note says so and the pipeline rule is skipped.
+
+`--variant` behaves as it does in `diffusers`: a folder without the variant keeps its plain file, which a note says, and a repo with no such file at all is an error that lists the variants it has.
 
 ## Dry-run example
 
@@ -137,7 +160,7 @@ Output shows per-file status (cached / to download), total and download sizes, a
 # List all files in a repo
 hf-fm list-files google/gemma-2-2b-it
 
-# List only safetensors-related files
+# List what `--preset safetensors` would download; what it leaves out is named on stderr
 hf-fm list-files google/gemma-2-2b-it --preset safetensors
 
 # Custom filter
@@ -231,7 +254,16 @@ hf-fm info mistralai/Ministral-3-3B-Instruct-2512 --revision v1.0
 
 For a narrative walkthrough using a real 4-shard model, see the [Inspect tutorial](tutorials/inspect-before-downloading.md). `inspect` covers all four tensor formats remote or cached: `.safetensors` (remote since v0.11.1 via the same `HttpRangeReader` substrate as `.npz`, typically 3–4 total requests: a fixed 2-request access probe plus one or two header fetches, since the header is sequential at the start of the file), NumPy `.npz` (remote since v0.11.0 — a handful of HTTP Range requests fetch the `ZIP` directory and array headers, typically 100–200 KiB even on multi-hundred-MiB archives), `.gguf` (remote since v0.11.2: the front-loaded metadata and tensor-info table, mostly the tokenizer's vocabulary, fetch in under 20 range requests even for a 12 MiB header since v0.12.3's growing read-ahead, with at most the last window, under 1 MiB, running past it), and `.pth` (remote since v0.11.4 — only the `data.pkl` pickle stream inside the `ZIP` archive is fetched via the central directory, e.g. 9 range requests / 132.0 KiB fetched on a 364 MiB `PyTorch` checkpoint). The `Source:` line reports the exact request/byte cost for every format. An unsupported extension is rejected with a clear error.
 
-A repo-level read of `.safetensors` (`inspect <repo>`, `diff`, and `quants`'s safetensors candidates) follows the repo's `model.safetensors.index.json` since v0.14.3: a file the index does not name is left out, and `inspect` and `diff` name it on stderr, so stdout stays pure `JSON` under `--json`. `openai/gpt-oss-20b` is the case in point: it keeps a second copy of its weights in `original/`, so reading every file counted each weight twice (25.63 GiB instead of 12.82 GiB). A repo with no index is read whole, as before.
+A repo-level read of `.safetensors` (`inspect <repo>`, `diff`, and `quants`'s safetensors candidates) counts each weight once. It reads the files `transformers` or `diffusers` would load, and `inspect` and `diff` name the others on stderr, so stdout stays pure `JSON` under `--json`. Left out are:
+
+- files the shard index does not name (v0.14.3): a root `model.safetensors.index.json` speaks for the whole repo, and since v0.14.4 a subfolder's index speaks for that folder. `openai/gpt-oss-20b` keeps a second copy of its weights in `original/`, so reading every file gave 25.63 GiB instead of 12.82 GiB;
+- a precision variant beside its plain file, unless `--variant` asks for it (v0.14.4);
+- in a `diffusers` pipeline, every file outside the components `model_index.json` names (v0.14.4). SDXL base 1.0 reads as 12.92 GiB, not 32.82;
+- a second copy of the root weights with no index to say so, recognised by name and size (v0.14.4).
+
+A rule that would leave nothing to read does not apply. A report is narrower than a [download](#what---preset-safetensors-leaves-out): SDXL's `vae_1_0/` is downloaded, as `diffusers` does, but no pipeline loads it, so `inspect` leaves it out.
+
+With `--json`, every output that is an object lists them in `left_out` (filename, size, and a `reason`: `not_in_index`, `variant`, `not_in_pipeline` or `second_copy`): `--dtypes`, `--tree`, `--group-by`, `--check-gpu`, and `diff`, which has one list per side (`left_out.a`, `left_out.b`). Plain `inspect <repo> --json` is an array of files, which has no room for them: there, read stderr.
 
 Gated repos (Meta Llama, Google Gemma, …) need an accepted license plus a token for `inspect`'s Range requests; on a 401/403 the error names the gate and the license URL instead of the raw status (v0.10.5). Note that a gated repo's file *listing* is public — `--list` or `list-files` succeeding does not prove content access. See the [FAQ entry on tokens and gated models](FAQ.md#how-do-i-pass-a-huggingface-token-why-does-a-gated-model-fail).
 
@@ -247,6 +279,9 @@ hf-fm inspect google/gemma-2-2b-it model-00001-of-00002.safetensors --json
 
 # Inspect all safetensors in a repo (uses shard index fast path when available)
 hf-fm inspect google/gemma-2-2b-it
+
+# The fp16 weights of a pipeline instead of the full-precision ones (v0.14.4)
+hf-fm inspect stabilityai/stable-diffusion-xl-base-1.0 --variant fp16 --dtypes
 
 # Repo-level filter: list the matched tensor names nested under each shard/file
 # (case-insensitive substring; add --limit N to cap a broad match)
@@ -359,7 +394,9 @@ hf-fm peek some-org/some-model CHANGELOG.md --max 50MiB
 
 ## Diff examples
 
-Gated repos get the same 401/403 diagnosis as `inspect` (v0.10.5): each side is fetched separately, so the error names exactly which repo needs its license accepted. Each side reads only the shards its `model.safetensors.index.json` names (v0.14.3; see [Inspect examples](#inspect-examples)), and a file left out is named on stderr with the repo it belongs to.
+Gated repos get the same 401/403 diagnosis as `inspect` (v0.10.5): each side is fetched separately, so the error names exactly which repo needs its license accepted. Each side reads only the files a loader would (see [Inspect examples](#inspect-examples)), and a file left out is named on stderr with the repo it belongs to.
+
+Tensors are matched by name. When two folders of a repo use the same names, as SDXL's two text encoders do, those folders put theirs in front on both sides: `text_encoder_2/text_model.final_layer_norm.weight` (v0.14.4; until then one of the two was dropped). `inspect --tree` does the same.
 
 ```sh
 # Compare tensor layouts between two model variants (cache-first)
@@ -380,6 +417,9 @@ hf-fm diff openai/gpt-oss-20b openai/gpt-oss-120b --dtypes
 # Numeric-segment pattern grouping — collapses layer-indexed tensors like
 # model.layers.0.mlp.gate_proj.weight into model.layers.{N}.mlp.gate_proj.weight
 hf-fm diff openai/gpt-oss-20b openai/gpt-oss-120b --collapse
+
+# The plain weights of a repo against its fp16 variant (v0.14.4)
+hf-fm diff stabilityai/stable-diffusion-xl-base-1.0 stabilityai/stable-diffusion-xl-base-1.0 --variant-b fp16 --dtypes
 
 # Cap each section (only-A / only-B / differ) to the first 5 rows, like inspect --limit
 hf-fm diff openai/gpt-oss-20b openai/gpt-oss-120b --cached --limit 5
@@ -477,8 +517,8 @@ hf-fm status
 # Fail (after the listing) when a cached repo's link does not resolve
 hf-fm status --strict
 
-# Re-evaluate "MISSING" through a preset's glob list — `.gitattributes` and `README.md`
-# read `excluded` instead of `MISSING` for a `--preset safetensors` cache.
+# Re-evaluate "MISSING" through a preset: `.gitattributes`, `README.md` and the files
+# `--preset safetensors` leaves out read `excluded` instead of `MISSING`.
 hf-fm status RWKV/RWKV7-Goose-World3-1.5B-HF --preset safetensors
 
 # Scriptable JSON (jq-pipeable): disk budget and per-repo completeness
@@ -805,11 +845,12 @@ These flags apply to the default download command (`hf-fm <REPO_ID>`). `download
 | `--filter` | Include glob pattern (repeatable) | all files |
 | `--flat` | Copy files to flat layout: `{output-dir}/{filename}` | off |
 | `--output-dir` | Custom output directory (or flat copy target with `--flat`) | HF cache |
-| `--preset` | Filter preset: `safetensors`, `gguf`, `npz`, `pth`, `config-only` | — |
+| `--preset` | Filter preset: `safetensors`, `gguf`, `npz`, `pth`, `config-only`. `safetensors` also [leaves out repeated weights](#what---preset-safetensors-leaves-out) (v0.14.4) | — |
 | `--revision` | Git revision (branch, tag, SHA) | main |
 | `--timeout-per-file-secs` | Per-file transfer timeout, in seconds. The ceiling on any single file. Raise it for large files on slow links — at ~10 MiB/s the 300 s default caps progress at roughly 3 GiB, so try `1800` for files in the 5–15 GiB range. | 300 |
 | `--timeout-total-secs` | Overall wall-clock budget for the whole invocation, in seconds (including retries and, since v0.10.5, in-flight files — not just a between-files check). Independent of `--timeout-per-file-secs`; the effective cap on any file is whichever of the two elapses first. Applies to `download-file`'s single file too. | no limit |
 | `--token` | Auth token (default: `HF_TOKEN`, else the token file `hf auth login` writes) | — |
+| `--variant NAME` | Download this precision variant, such as `fp16`, where the repo has it. Requires `--preset safetensors`. Recorded in `.hf-fm-snapshot.json`, so `status` knows. New in v0.14.4 | — |
 
 ## List-files flags
 
@@ -817,9 +858,9 @@ These flags apply to the default download command (`hf-fm <REPO_ID>`). `download
 |------|-------------|---------|
 | `--exclude` | Exclude glob pattern (repeatable) | none |
 | `--filter` | Include glob pattern (repeatable) | all files |
-| `--json` | Output the file list as JSON: `{repo_id, files[{filename, size, sha256}], total_bytes, file_count, quant_alternatives, size_min, size_max}` — full (untruncated) SHA256 regardless of `--no-checksum`; adds per-file `cached` and a `cached_count` with `--show-cached`. `total_bytes` stays a well-defined sum always; when the listed `.gguf` files are mutually-exclusive quant alternatives rather than shards of one file, `quant_alternatives` is `true` and `size_min`/`size_max` give the honest range (both `null`/absent otherwise) | off |
+| `--json` | Output the file list as JSON: `{repo_id, files[{filename, size, sha256}], total_bytes, file_count, quant_alternatives, size_min, size_max}` — full (untruncated) SHA256 regardless of `--no-checksum`; adds per-file `cached` and a `cached_count` with `--show-cached`, and `left_out` (filename, size, reason) with `--preset safetensors`, not counted in the totals. `total_bytes` stays a well-defined sum always; when the listed `.gguf` files are mutually-exclusive quant alternatives rather than shards of one file, `quant_alternatives` is `true` and `size_min`/`size_max` give the honest range (both `null`/absent otherwise) | off |
 | `--no-checksum` | Suppress the SHA256 column (human table only; `--json` always carries the full digest) | off |
-| `--preset` | Filter preset: `safetensors`, `gguf`, `npz`, `pth`, `config-only` | — |
+| `--preset` | Filter preset: `safetensors`, `gguf`, `npz`, `pth`, `config-only`. `safetensors` also [leaves out repeated weights](#what---preset-safetensors-leaves-out) (v0.14.4) | — |
 | `--revision` | Git revision (branch, tag, SHA) | main |
 | `--show-cached` | Show cache status: complete (✓), partial, or missing (✗) | off |
 | `--token` | Auth token (default: `HF_TOKEN`, else the token file `hf auth login` writes) | — |
@@ -860,7 +901,7 @@ These flags apply to the default download command (`hf-fm <REPO_ID>`). `download
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--json` | Output the status report as JSON. All-repos: `{cache_dir,repos:[{repo_id,file_count,size,has_partial,target_missing?}],model_count}`. Per-repo: `{repo_id,revision,commit_hash,cache_path,files:[{filename,state,local_size?,expected_size?}],summary:{total,complete,partial,missing,excluded}}`, where `state` is `complete` / `partial` / `missing` / `excluded`. | off |
-| `--preset` | Re-evaluate which remote files are deliberate skips. Files not matching this preset's glob list (`safetensors`, `gguf`, `npz`, `pth`, `config-only`) are reported as `excluded` instead of `MISSING`. Overrides the value persisted in `.hf-fm-snapshot.json` by `download --preset`. | sidecar value (or none) |
+| `--preset` | Re-evaluate which remote files are deliberate skips. Files the preset (`safetensors`, `gguf`, `npz`, `pth`, `config-only`) would not download are reported as `excluded` instead of `MISSING`, including those [`safetensors` leaves out](#what---preset-safetensors-leaves-out). Overrides the value persisted in `.hf-fm-snapshot.json` by `download --preset`. The `--variant`, `--filter` and `--exclude` recorded there count too when the preset is the recorded one (v0.14.4). | sidecar value (or none) |
 | `--revision` | Git revision (branch, tag, SHA) | main |
 | `--strict` | Exit non-zero when a listed repo's cache entry is a link that does not resolve (`TARGET MISSING`), after printing the usual output, text or `--json`; the same check as `du --strict`, for the listing of every cached model. With a repo argument it changes nothing: `status <REPO_ID>` already exits non-zero, before asking the Hub, when that repo's link does not resolve. New in v0.14.0. | off |
 | `--token` | Auth token (default: `HF_TOKEN`, else the token file `hf auth login` writes) | — |
@@ -880,7 +921,7 @@ These flags apply to the default download command (`hf-fm <REPO_ID>`). `download
 |------|-------------|---------|
 | `--cache-headers` | Persist the parsed remote header to a `.hf-fm-header-cache/` sidecar keyed on `(repo, revision, filename, etag)`, so a repeat inspect of the same file skips the header's range requests. An entry under an hour old is used with no request at all (`Source: cached header (age: ..., not rechecked)`), so it works through a rate limit or offline; an older one is used once a 2-request probe confirms the file's etag (`..., 2 requests to check it is current`), then trusted for another hour. A file replaced upstream within the hour is read from its old header until the hour ends. Saving an entry removes the one it supersedes (an older etag of the same file and revision). `du` counts the sidecar with the rest of the repo's directory. Off by default — a plain remote inspect never touches local disk without this flag. A changed etag is a cache miss, not a stale hit. Applies to the single-file inspect path only (a specific `FILENAME`, or an index resolved from `--list`); the whole-repo aggregation path does not cache per-shard yet. Conflicts with `--cached` (which never does a remote fetch to cache in the first place). | off |
 | `--cached` | Cache-only mode: fail if the file is not cached locally | off |
-| `--check-gpu [N]` | Append a one-line GPU-fit verdict comparing model weight bytes against free VRAM on device `N` (default `0`). Reads device info via [`hypomnesis`](https://crates.io/crates/hypomnesis) (NVML on Linux/Windows, DXGI on Windows, Metal on macOS; falls back to `nvidia-smi`). Where no backend can read the device, prints `GPU N: unavailable — <reason>` and skips the verdict (exit code stays `0` — the command is informational, not a gate). Uses the **unfiltered** model totals (so `--filter` / `--limit` affect only the printed table). On success, also prints a `Spilling:` line reporting whether this platform *can* detect `WDDM` VRAM spilling at all (`hypomnesis::is_spill_measurable`) — a capability check, not a live observation; `hf-fm` does not sample over time. Composes with `--json`: a `gpu_check` object is added to the per-file schema, the `--tree --json` schema, and the `--dtypes --json` schema (gaining a `spill_measurable` boolean alongside `device`/`fits`); the repo-level plain `--json` schema becomes `{"files": [...], "gpu_check": {...}}` when `--check-gpu` is passed (the array schema is preserved when it is absent). At the whole-repo level, forces shard aggregation so the verdict reflects the total weight bytes across every shard. Conflicts with `--list` (no headers are read in `--list` mode). | off |
+| `--check-gpu [N]` | Append a one-line GPU-fit verdict comparing model weight bytes against free VRAM on device `N` (default `0`). Reads device info via [`hypomnesis`](https://crates.io/crates/hypomnesis) (NVML on Linux/Windows, DXGI on Windows, Metal on macOS; falls back to `nvidia-smi`). Where no backend can read the device, prints `GPU N: unavailable — <reason>` and skips the verdict (exit code stays `0` — the command is informational, not a gate). Uses the **unfiltered** model totals (so `--filter` / `--limit` affect only the printed table). On success, also prints a `Spilling:` line reporting whether this platform *can* detect `WDDM` VRAM spilling at all (`hypomnesis::is_spill_measurable`) — a capability check, not a live observation; `hf-fm` does not sample over time. Composes with `--json`: a `gpu_check` object is added to the per-file schema, the `--tree --json` schema, and the `--dtypes --json` schema (gaining a `spill_measurable` boolean alongside `device`/`fits`); the repo-level plain `--json` schema becomes `{"files": [...], "left_out": [...], "gpu_check": {...}}` when `--check-gpu` is passed (the array schema is preserved when it is absent). At the whole-repo level, forces shard aggregation so the verdict reflects the total weight bytes across every shard. Conflicts with `--list` (no headers are read in `--list` mode). | off |
 | `--context N` | KV-cache context length for the `--check-gpu` verdict (**requires `--check-gpu`**). Reads the model's `config.json`, computes the KV cache at sequence length `N`, and measures fit against `weights + KV` instead of weights alone — adding `KV cache @ ctx=N` and `Total` lines. Parameter-driven and architecture-aware: GQA, sliding-window (Gemma / Mistral, with mixed local/global blended), and hybrid Mamba/attention (Granite-4, Nemotron-H, Bamba, Qwen3-Next — a separate `Recurrent state` line for the Mamba2 state). MLA (DeepSeek) is **skipped** with a note; an absent / dimension-less `config.json` prints `KV cache: unavailable` and falls back to weights-only (exit code stays `0`). KV element size is the activation dtype (`torch_dtype`, bf16/fp16 = 2 B). Composes with `--json` (the `gpu_check` object gains a `kv_cache` sub-object and `model.total_bytes`). | — |
 | `--dtypes` | Show a per-dtype summary (tensor count, params, size) instead of individual tensors. Composes with `--json` to emit `{ dtypes: [...], total_tensors, total_params }`. | off |
 | `--filter` | Show only tensors whose name contains this substring (case-insensitive) | — |
@@ -893,6 +934,7 @@ These flags apply to the default download command (`hf-fm <REPO_ID>`). `download
 | `--tree` | Show a hierarchical tree view grouped by dotted namespace prefix; numeric sibling groups with identical sub-structure collapse to `[0..N]`, tolerating up to 3 structurally-different siblings at each edge of the range (raised from 1 in v0.12.0, motivated by DeepSeek-V3's `first_k_dense_replace=3`; the original v0.11.4 tolerance of 1 covered e.g. a first block that fuses an extra input-embedding `LayerNorm`), each outlier rendered standalone next to the collapsed majority. Composes with `--filter` and `--json`. Conflicts with `--dtypes`, `--group-by`, and `--limit`. | off |
 | `--revision` | Git revision (branch, tag, SHA) | main |
 | `--token` | Auth token (default: `HF_TOKEN`, else the token file `hf auth login` writes). Required for gated repos, together with an accepted license — each gated family (Llama 3.1 vs 3.2, …) is licensed separately. | — |
+| `--variant NAME` | Read this precision variant of the weights, such as `fp16`, in the whole-repo view. A folder without it keeps its plain file and is named on stderr; a repo with no such file is an error that lists the variants it has. Conflicts with `FILENAME`, `--list` and `--pick`. New in v0.14.4 | — |
 
 ## Peek flags
 

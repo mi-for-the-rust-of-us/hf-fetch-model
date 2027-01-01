@@ -122,31 +122,45 @@ Exact match:
   Languages:    en, fr, es, de, it, pt, nl, zh, ja, ko, ar
 
 $ hf-fm list-files mistralai/Ministral-3-3B-Instruct-2512 --preset safetensors
-  File                                               Size      SHA256
-  model-00001-of-00002.safetensors                 3.68 GiB    a1b2c3d4e5f6
-  model-00002-of-00002.safetensors                 2.88 GiB    f6e5d4c3b2a1
-  config.json                                        856 B     —
-  ...
-  7 files, 6.57 GiB total
+Left out 1 file (4.35 GiB) holding a second copy of the weights: consolidated.safetensors
+Hint: add --filter "*.safetensors" to include every file
+  File                         Size  SHA256
+
+  SYSTEM_PROMPT.txt         2.3 KiB  —
+  config.json               1.9 KiB  —
+…
+  model.safetensors        4.35 GiB  728f1826cd0e
+…
+  ────────────────────────────────────────────────
+  9 files, 4.38 GiB total
+  — = not an LFS file (no SHA256 tracked by the Hub)
 
 $ hf-fm mistralai/Ministral-3-3B-Instruct-2512 --preset safetensors --dry-run
+Left out 1 file (4.35 GiB) holding a second copy of the weights: consolidated.safetensors
+Hint: add --filter "*.safetensors" to include every file
   Repo:     mistralai/Ministral-3-3B-Instruct-2512
   Revision: main
+  Filter:   active (preset or --filter)
 
-  File                                               Size      Status
-  model-00001-of-00002.safetensors                 3.68 GiB    to download
-  model-00002-of-00002.safetensors                 2.88 GiB    to download
-  ...
-  Total: 6.57 GiB (7 files, 0 cached, 7 to download)
+  File                         Size  Status
+  ────────────────────── ──────────  ────────────
+  SYSTEM_PROMPT.txt         2.3 KiB  to download
+  config.json               1.9 KiB  to download
+…
+  model.safetensors        4.35 GiB  to download
+…
+  ─────────────────────────────────────────────
+  Total: 4.38 GiB (9 files, 0 cached, 9 to download)
+  Download: 4.38 GiB
 
   Recommended config:
-    concurrency:        2
+    concurrency:        4
     connections/file:   8
     chunk threshold:  100 MiB
 
 $ hf-fm mistralai/Ministral-3-3B-Instruct-2512 --preset safetensors
+…
 Downloaded to: ~/.cache/huggingface/hub/models--mistralai--Ministral-3-3B.../snapshots/...
-  6.57 GiB in 18.2s (369.1 MiB/s)
 
 # Download to flat layout (files directly in ./models/)
 $ hf-fm mistralai/Ministral-3-3B-Instruct-2512 --preset safetensors --flat --output-dir ./models
