@@ -371,7 +371,7 @@ Cache: C:\Users\Eric JACOPIN\.cache\huggingface\hub
     1                159.05 GiB           -  mntss/clt-gemma-2-2b-2.5M                                   53
     2                 78.92 GiB   38.30 GiB  bluelightai/clt-qwen3-1.7b-base-20k                         88
     3                 46.09 GiB   22.42 GiB  bluelightai/clt-qwen3-0.6b-base-20k                         88
-    4                 34.54 GiB           -  datasets/TheQweaker/rented_boxes                          1952  ●
+…
     5                 32.39 GiB   15.60 GiB  bluelightai-dev/clt-Qwen3-0.6B-Base-16k-test                87
 …
   ─────────────────────────────────────────────────────────────────────────────────────────────────────────
