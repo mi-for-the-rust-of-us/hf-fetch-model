@@ -1536,24 +1536,42 @@ Left as it is: a config that gives its indexer layout only as `index_topk_patter
 
 ---
 
-### v0.14.7 — The KV cache of MLA models with mixed layers
+### v0.14.7 — The KV cache, read from the weights
 
-**Theme.** v0.14.6 sizes the MLA models in which every layer caches the same thing. Four known models need one more rule each, and their configs state it. Planned for 2027-01-02.
+**Theme.** v0.14.6 sizes the cache of the MLA models on a checked list and skips the others. A skip is honest, but it does not help someone choosing a GPU. v0.14.7 reads what each layer caches from the weights' shapes, which `inspect` already has from the file headers. Planned for 2027-01-02.
 
-| Model | What the config says | What hf-fm would do |
-|---|---|---|
-| Ling-3.0 (`bailing_hybrid`) | `layer_group_size`: the last layer of each group uses MLA, the others linear attention. In Ling-3.0-tiny, 6 layers of 24. | Count the MLA layers only. |
-| Kimi-Linear (`kimi_linear`) | `linear_attn_config.full_attn_layers`: 7 layers of 27, numbered from 1. | The same. |
-| GLM-5.3-Flash (`glm5_next`) | `layer_types`: 11 layers of 45 use MLA, with `qk_rope_head_dim` 0. `index_kpool` 4: the indexer groups its keys. `indexer_types` says `full` for all 45 layers, linear ones included. | The same, plus the indexer on those 11 layers, at the size a measurement gives. |
-| Mistral Large 4 (`mistral_large4`) | `no_rope_layers`: 18 layers of 72 cache no `qk_rope_head_dim` part. `kv_source_layers`: 9 of those 18 reuse the cache of layer 35. | Size each layer, and count a shared cache once. |
+**The idea.** A layer that caches a compressed vector has a matrix that produces it, and the output size of that matrix is the number of values cached per token. A layer without the matrix has no such cache of its own. No rule per model is needed, and the config's `model_type` does not matter.
 
-**Ling-3.0 comes first.** One repo of its tiny version showed about 390,000 downloads on 2027-01-01.
+**First look,** on 2027-01-01, from headers only, at the shapes of `kv_a_proj_with_mqa` and `indexer.wk`. Layers past `num_hidden_layers` are the extra prediction layer, and are not counted.
 
-**Measured before any code,** as in v0.14.6: a tiny random model of each in `transformers`, its cache counted. The first three did not run in the v0.14.6 probe, and the cache sharing of Mistral Large 4 was read in the source but not exercised. A model that cannot be measured stays skipped.
+| Model | Vector | Indexer | Agrees with |
+|---|---|---|---|
+| DeepSeek-V2-Lite | 576 on 27 layers of 27 | none | v0.14.6 |
+| GLM-5.2 | 576 on 78 of 78 | 128 on 21 | v0.14.6 |
+| Ling-3.0-tiny | 576 on 6 of 24 | none | its `layer_group_size` |
+| Kimi-Linear | 576 on 7 of 27 | none | its `linear_attn_config.full_attn_layers` |
+| GLM-5.3-Flash | 512 on 11 of 45 | 128 on the same 11 | its `layer_types`; its `indexer_types` says all 45 |
+| `cerebras/DeepSeek-V3.2-REAP-345B-A37B`, published as `deepseek_v3` | 576 on 61 of 61 | 128 on 61 | its architecture, not its `model_type` |
 
-**The linear-attention layers** keep a fixed state that does not grow with context. It is shown on its own line, as for the Mamba hybrids: computed if the measurement settles its size, `excluded` otherwise.
+Mistral Large 4 was not read: it has no `model.safetensors.index.json`. Its source says that a layer reusing another's cache has no such matrix, and that one without rotary encoding has a narrower one.
 
-**Engines can differ.** `llama.cpp` and vLLM are read for each model before its figure is printed, because they can disagree: MiniCPM3 stays skipped, since `llama.cpp` and `transformers` cache it differently.
+**Three levels of answer,** instead of a figure or a skip:
+
+1. **Checked:** the model type is on the list. The figure, as in v0.14.6.
+2. **Read from the weights, not checked:** the figure, marked as an estimate in the text and in `--json`.
+3. **Neither possible:** skipped, with the reason.
+
+**The probe becomes a script,** run by the maintainer before a release: a tiny random model of each architecture `transformers` knows, its cache counted at two context lengths, which separates what grows from what does not. Its results are compared with hf-fm's figures, for MLA and for every other layout hf-fm sizes. hf-fm itself never runs Python or a repo's code.
+
+**To settle before any code:**
+
+- The names of these weights across architectures, and in GGUF files.
+- Quantized files, where a weight's shape can be packed. A shape that cannot be trusted gives no estimate.
+- What GLM-5.3-Flash's indexer caches: it groups its keys (`index_kpool` 4), so 128 values per token is not established.
+- Where `llama.cpp` and vLLM differ from the estimate. MiniCPM3 is the known case: `llama.cpp` and `transformers` cache it differently.
+- The fixed state of linear-attention layers, which does not grow with context: on its own line, as for the Mamba hybrids, computed or `excluded`.
+
+**What headers cannot tell:** a sliding window still comes from the config.
 
 ---
 
