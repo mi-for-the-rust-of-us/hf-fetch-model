@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.5] — No false corruption reports
+
 ### Added
 
 - **`cache verify` says which large files it could not check.** In a Xet V2 repo, a new kind of Hub repo, large files have no SHA-256. They were skipped as `no LFS hash`, like a small `config.json`. A file over 10 MiB without one now reads `NOT CHECKED (no SHA-256 from the Hub)`, and the summary and a warning on stderr count such files and their bytes. The exit code is unchanged. In the library: `VerifyStatus::NoSha256`.
