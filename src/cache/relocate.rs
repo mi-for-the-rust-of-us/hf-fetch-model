@@ -333,9 +333,10 @@ pub struct MoveReport {
     pub hard_links_copied: usize,
     /// Links between the repo's own files, recreated.
     pub symlinks: usize,
-    /// Blobs whose content does not hash to the `SHA256` they are named by:
-    /// the cache's own copy was already corrupt, and was moved as it is.
-    /// Paths relative to the repo directory.
+    /// Blobs whose 64-hex-digit name is neither the `SHA256` of their content
+    /// nor its `SHA256` git object ID: the cache's own copy was already
+    /// corrupt, or the repo is a Xet V2 one, whose files hf-fm cannot check.
+    /// Moved as they are. Paths relative to the repo directory.
     pub name_mismatches: Vec<PathBuf>,
     /// What an interrupted earlier move left, and was dealt with.
     pub recovered: Option<MoveRecovery>,
@@ -1764,7 +1765,7 @@ where
                 })?;
                 report.copied_files += 1;
                 report.copied_bytes = report.copied_bytes.saturating_add(*len);
-                if blob_name_mismatch(&e.rel, &digest) {
+                if blob_name_mismatch(&e.rel, &digest, &dst).map_err(|err| io(&dst, err))? {
                     // BORROW: explicit .clone() for owned PathBuf
                     report.name_mismatches.push(e.rel.clone());
                 }
@@ -1787,10 +1788,20 @@ fn one_physical_file(a: &Path, b: &Path) -> bool {
     id(a).is_some_and(|a| Some(a) == id(b))
 }
 
-/// Whether `rel` is a blob (`blobs/<name>`) named by a `SHA256` that is not
-/// `digest`.
-fn blob_name_mismatch(rel: &Path, digest: &str) -> bool {
-    blob_name(rel).is_some_and(|name| super::is_sha256_hex(name) && name != digest)
+/// Whether `rel` is a blob (`blobs/<name>`) whose 64-hex-digit name is not
+/// that of the content of `file`, its copy, whose `SHA256` is `digest`: see
+/// [`names_content`](crate::checksum::names_content).
+///
+/// # Errors
+///
+/// Returns [`std::io::Error`] if `file` has to be read again and cannot be.
+fn blob_name_mismatch(rel: &Path, digest: &str, file: &Path) -> Result<bool, std::io::Error> {
+    match blob_name(rel) {
+        Some(name) if super::is_sha256_hex(name) => {
+            crate::checksum::names_content(name, digest, file).map(|named| !named)
+        }
+        Some(_) | None => Ok(false),
+    }
 }
 
 /// The name of the blob at `rel` (relative to the repo directory) when it is
@@ -2683,6 +2694,24 @@ mod tests {
         assert_eq!(
             std::fs::read(p.destination.join("blobs").join(wrong.file_name().unwrap())).unwrap(),
             b"these bytes"
+        );
+    }
+
+    /// A repo whose git hash is `SHA256`: a git-stored file's blob is named by
+    /// its object ID. Until v0.14.5 the move reported it as corrupt.
+    #[test]
+    fn a_blob_named_by_its_sha256_object_id_moves_without_a_report() {
+        let f = fixture();
+        let blobs = crate::cache_layout::blobs_dir(&f.repo);
+        let config = blobs.join("config");
+        std::fs::write(&config, b"{}").unwrap();
+        let id = crate::checksum::git_sha256_hex_of_file(&config).unwrap();
+        std::fs::rename(&config, blobs.join(id)).unwrap();
+        let report = apply_move(&plan(&f, &f.dest).unwrap(), false).unwrap();
+        assert!(
+            report.name_mismatches.is_empty(),
+            "{:?}",
+            report.name_mismatches
         );
     }
 

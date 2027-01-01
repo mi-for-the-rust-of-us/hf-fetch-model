@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Intact files are no longer reported as corrupt in repos whose git hash is SHA-256.** In such a repo the cache names a small git-stored file by its git object ID, which has 64 hex digits like an LFS file's SHA-256, and hf-fm took it for one: `cache move` warned, `cache move --relink` refused the copy, `cache dedupe --verify` skipped the pair, and `du --verify-duplicates` said the copy differed. Both hashes are now tried. A file that matches neither is still reported, with a message that names the other possibility: a Xet V2 repo, whose files hf-fm cannot check yet.
+
 ### Changed
 
 - **`docs/rust-ecosystem-comparison.md` re-surveyed for January 2027, at

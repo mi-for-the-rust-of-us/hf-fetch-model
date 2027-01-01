@@ -2574,14 +2574,17 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DuplicateOutcome {
     /// The copy's `SHA256` equals the blob's name, which for an LFS file is
-    /// the digest of its content: the copy holds the blob's bytes.
+    /// the digest of its content, or its `SHA256` git object ID does: the copy
+    /// holds the blob's bytes.
     Identical,
-    /// The copy's `SHA256` differs from the blob's name: the two are not the
-    /// same bytes, so the pair is a coincidence of length (or one of them is
-    /// corrupt) and not a duplicate.
+    /// Neither hash of the copy is the blob's name: the two are not the same
+    /// bytes, so the pair is a coincidence of length (or one of them is
+    /// corrupt) and not a duplicate. Or the blob is named by a hash hf-fm does
+    /// not compute, as a Xet V2 repo's may be.
     Differs,
     /// The blob is not named by a `SHA256` (a git-stored file is named by its
-    /// git object hash), so hashing the copy proves nothing about it.
+    /// git object hash, of 40 digits in most repos), so hashing the copy
+    /// proves nothing about it.
     Unverifiable,
     /// The copy could not be read (locked by another process, permissions),
     /// so nothing is known about it. Other copies are still checked.
@@ -2602,8 +2605,10 @@ pub struct DuplicateCheck {
     pub outcome: DuplicateOutcome,
 }
 
-/// Whether `name` is a blob name that is the `SHA256` of its content: 64
-/// lowercase hex digits, as the Hub names an LFS file's blob.
+/// Whether `name` is a blob name that can be checked against its content: 64
+/// lowercase hex digits, as the Hub names an LFS file's blob (the `SHA256` of
+/// its content) and, in a repo whose git hash is `SHA256`, a git-stored
+/// file's (its object ID). [`crate::checksum::names_content`] tries both.
 fn is_sha256_hex(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -2615,9 +2620,11 @@ fn is_sha256_hex(name: &str) -> bool {
 /// same length, which is cheap and almost always right. This settles it: for
 /// an LFS file the blob's name is the `SHA256` of its content, so hashing the
 /// copy and comparing the digest with the name shows whether the copy holds
-/// those bytes. A blob named otherwise (a git-stored file, named by its git
-/// object hash) is reported [`DuplicateOutcome::Unverifiable`]: its byte
-/// comparison belongs to a command that would act on the pair.
+/// those bytes. In a repo whose git hash is `SHA256`, a git-stored file's
+/// blob is checked too, by its object ID (new in v0.14.5). A blob named
+/// otherwise (by a 40-digit git object hash) is reported
+/// [`DuplicateOutcome::Unverifiable`]: its byte comparison belongs to a
+/// command that would act on the pair.
 ///
 /// Slow by design: it reads every copy once. Returns an empty `Vec` for a
 /// repo that is not cached or holds no duplicates.
@@ -2643,9 +2650,11 @@ fn check_duplicates(repo_dir: &Path) -> Vec<DuplicateCheck> {
         // BORROW: explicit .to_string_lossy() for OsStr → str conversion
         let outcome = match pair.blob.file_name().map(|n| n.to_string_lossy()) {
             Some(name) if is_sha256_hex(&name) => {
-                match crate::checksum::sha256_hex_of_file(&pair.copy) {
-                    Ok(digest) if digest == name => DuplicateOutcome::Identical,
-                    Ok(_) => DuplicateOutcome::Differs,
+                match crate::checksum::sha256_hex_of_file(&pair.copy)
+                    .and_then(|digest| crate::checksum::names_content(&name, &digest, &pair.copy))
+                {
+                    Ok(true) => DuplicateOutcome::Identical,
+                    Ok(false) => DuplicateOutcome::Differs,
                     Err(_) => DuplicateOutcome::Unreadable,
                 }
             }
@@ -3734,6 +3743,27 @@ mod tests {
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].outcome, DuplicateOutcome::Identical);
         assert_eq!(checks[0].size, 1000);
+    }
+
+    /// In a repo whose git hash is `SHA256`, a git-stored file's blob name has
+    /// 64 digits too; until v0.14.5 its intact copy read as differing.
+    #[test]
+    fn verify_confirms_a_copy_of_a_blob_named_by_its_sha256_object_id() {
+        let (_tmp, repo_dir, blob, snap) = repo_with_blob(100);
+        let named = blob.with_file_name(crate::checksum::git_sha256_hex_of_file(&blob).unwrap());
+        std::fs::rename(&blob, &named).unwrap();
+        let copy = snap.join("config.json");
+        std::fs::copy(&named, &copy).unwrap();
+        assert_eq!(
+            check_duplicates(&repo_dir)[0].outcome,
+            DuplicateOutcome::Identical
+        );
+
+        std::fs::write(&copy, vec![b'z'; 100]).unwrap();
+        assert_eq!(
+            check_duplicates(&repo_dir)[0].outcome,
+            DuplicateOutcome::Differs
+        );
     }
 
     /// The case the length match cannot tell apart: a same-length file with

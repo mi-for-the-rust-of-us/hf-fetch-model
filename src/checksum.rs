@@ -68,12 +68,52 @@ async fn compute_sha256(path: &Path) -> Result<String, std::io::Error> {
 ///
 /// Returns [`std::io::Error`] if the file cannot be read.
 pub(crate) fn sha256_hex_of_file(path: &Path) -> Result<String, std::io::Error> {
+    let file = std::fs::File::open(path)?;
+    hash_to_end(file, Sha256::new())
+}
+
+/// Computes the object ID a file has in a git repository whose hash is
+/// `SHA256`: the digest of the header `blob <length>` and a NUL byte, then
+/// the content.
+///
+/// The Hub names a git-stored file's blob by it in such a repo (new in
+/// v0.14.5), and it has the 64 hex digits of an LFS file's `SHA256`.
+///
+/// # Errors
+///
+/// Returns [`std::io::Error`] if the file cannot be read.
+pub(crate) fn git_sha256_hex_of_file(path: &Path) -> Result<String, std::io::Error> {
+    let file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    hasher.update(format!("blob {}\0", file.metadata()?.len()));
+    hash_to_end(file, hasher)
+}
+
+/// Whether `name`, a blob name of 64 hex digits, names the content of the
+/// file at `path`, whose `SHA256` is `digest`: as that `SHA256` (an LFS
+/// file), or as its `SHA256` git object ID (a git-stored file).
+///
+/// The file is read only when `name` is not `digest`.
+///
+/// # Errors
+///
+/// Returns [`std::io::Error`] if the file has to be read and cannot be.
+pub(crate) fn names_content(name: &str, digest: &str, path: &Path) -> Result<bool, std::io::Error> {
+    Ok(name == digest || git_sha256_hex_of_file(path)? == name)
+}
+
+/// Feeds the rest of `file` to `hasher` in 8 KiB chunks and returns the
+/// digest, in lowercase hex.
+///
+/// # Errors
+///
+/// Returns [`std::io::Error`] if the file cannot be read.
+fn hash_to_end(mut file: std::fs::File, mut hasher: Sha256) -> Result<String, std::io::Error> {
     use std::io::Read;
 
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
     let mut buffer = [0u8; 8192];
 
+    // EXPLICIT: streams chunks until the end of the file, feeding the hasher
     loop {
         let bytes_read = file.read(&mut buffer)?;
         if bytes_read == 0 {
@@ -126,6 +166,40 @@ mod tests {
             hex,
             "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
         );
+    }
+
+    /// The expected IDs are `git hash-object`'s, in a repository made with
+    /// `git init --object-format=sha256`.
+    #[test]
+    fn git_sha256_is_the_object_id_git_gives() {
+        let dir = tempfile::tempdir().unwrap();
+        for (content, id) in [
+            (
+                "hello\n",
+                "2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4",
+            ),
+            (
+                "",
+                "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+            ),
+        ] {
+            let path = dir.path().join("file");
+            std::fs::write(&path, content).unwrap();
+            assert_eq!(git_sha256_hex_of_file(&path).unwrap(), id, "{content:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_matched_as_either_hash_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        std::fs::write(&path, "hello\n").unwrap();
+        let digest = sha256_hex_of_file(&path).unwrap();
+        let object_id = git_sha256_hex_of_file(&path).unwrap();
+        assert_ne!(digest, object_id);
+        assert!(names_content(&digest, &digest, &path).unwrap());
+        assert!(names_content(&object_id, &digest, &path).unwrap());
+        assert!(!names_content(&"0".repeat(64), &digest, &path).unwrap());
     }
 
     #[tokio::test]

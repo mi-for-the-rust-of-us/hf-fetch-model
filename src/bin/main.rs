@@ -4011,7 +4011,7 @@ struct DuplicateVerification {
     unreadable: usize,
     /// Bytes in the `unreadable` copies.
     unreadable_bytes: u64,
-    /// Copies whose `SHA256` differs from their blob's name: not duplicates.
+    /// Copies with neither hash their blob's name can be: not duplicates.
     differs: usize,
     /// Bytes in the `differs` copies.
     differs_bytes: u64,
@@ -4106,7 +4106,8 @@ fn print_duplicate_verification(v: &DuplicateVerification) {
     }
     if v.differs > 0 {
         println!(
-            "  {} {} ({}) differ from their blob, so they are not duplicates:",
+            "  {} {} ({}) do not match their blob's name, so they are not duplicates \
+             (or the repo is a Xet V2 one, which hf-fm cannot check yet):",
             v.differs,
             pluralize(v.differs, "copy", "copies"),
             format_size(v.differs_bytes),
@@ -7101,8 +7102,9 @@ fn run_cache_move(repo_arg: &str, dir: Option<&Path>, flags: MoveFlags) -> Resul
         }
         for path in &report.name_mismatches {
             eprintln!(
-                "warning: {} does not hash to the SHA-256 it is named by; it was corrupt in the cache \
-                 and was moved as it is (`hf-fm cache verify` checks the repo)",
+                "warning: {} is named by neither its SHA-256 nor its git object ID, and was moved as it is: \
+                 it was corrupt in the cache, or the repo is a Xet V2 one, which hf-fm cannot check yet \
+                 (`hf-fm cache verify` checks the repo)",
                 path.display()
             );
         }
