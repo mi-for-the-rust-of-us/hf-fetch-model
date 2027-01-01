@@ -1401,7 +1401,7 @@ Before any code, find out what the Hub sends for a V2 file: its etag, `X-Linked-
 
 #### Plan for the three items that need no probe
 
-Agreed on 2027-01-01, and run with the `plan-in-a-pr` skill: this section is the first commit of the `plan/v0.14.5` branch.
+Agreed on 2027-01-01, and run with the `plan-in-a-pr` skill: this section is the first commit of [#45](https://github.com/mi-for-the-rust-of-us/hf-fetch-model/pull/45), from the `plan/v0.14.5` branch.
 
 **What checking the entry against the code changed.** The comparison with the Xet hash moved to the items that wait, for the reason in the table. Until then, a file that matches neither hash is reported as corrupt or belonging to a Xet V2 repo, which hf-fm cannot check yet. And "large" has a natural limit, 10 MiB: in 193 public repos read on 2027-01-01, 3,345 files had no LFS entry and the largest was 9.52 MiB.
 
