@@ -1495,7 +1495,7 @@ Run on 2027-01-01 with `transformers` 5.27.1: a tiny random model of each archit
 
 #### Plan
 
-Run with the `plan-in-a-pr` skill: this section is the first commit, on the `plan/v0.14.6` branch.
+Run with the `plan-in-a-pr` skill: this section is the first commit of [#46](https://github.com/mi-for-the-rust-of-us/hf-fetch-model/pull/46), from the `plan/v0.14.6` branch.
 
 - **A new result, `KvCachePath::Mla`** (JSON `"path": "mla"`), with the vector's length, the indexer's length and the number of layers that have one.
 - **A list of model types:** the eleven measured above to follow the formula, and `kimi_k2`, which engines run with DeepSeek-V3's code.
