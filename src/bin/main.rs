@@ -8294,24 +8294,121 @@ fn confirm_prompt(message: &str) -> bool {
     std::io::stdin().read_line(&mut input).is_ok() && input.trim().eq_ignore_ascii_case("y")
 }
 
-/// Collects all tensors from a repo into a name-keyed map.
+/// The folder of a repo file, or `""` for a file at the root.
+fn folder_of(filename: &str) -> &str {
+    filename.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// The folders of a repo that share a tensor name with another folder.
 ///
-/// Inspects the repo's `.safetensors` files (cached or remote) and flattens
-/// tensors across shards into a single `HashMap`. Only the files a loader
-/// would read are read, and the others are named on stderr.
+/// The components of a pipeline are separate models, so two of them may use
+/// the same names: both text encoders of `SDXL` have a
+/// `text_model.final_layer_norm.weight`. Keyed by name alone, one of the two
+/// would silently replace the other.
+fn folders_sharing_names(files: &[(String, inspect::SafetensorsHeaderInfo)]) -> BTreeSet<String> {
+    let mut first_folder: HashMap<&str, &str> = HashMap::new();
+    let mut shared = BTreeSet::new();
+    for (filename, info) in files {
+        let folder = folder_of(filename);
+        for t in &info.tensors {
+            // BORROW: explicit .as_str() instead of Deref coercion
+            let first = *first_folder.entry(t.name.as_str()).or_insert(folder);
+            if first != folder {
+                // BORROW: explicit .to_owned() for &str → owned String
+                shared.insert(first.to_owned());
+                shared.insert(folder.to_owned());
+            }
+        }
+    }
+    shared
+}
+
+/// The files of a repo that share a tensor name with another file of the
+/// same folder.
+fn files_sharing_names(files: &[(String, inspect::SafetensorsHeaderInfo)]) -> BTreeSet<String> {
+    let mut first_file: HashMap<(&str, &str), &str> = HashMap::new();
+    let mut shared = BTreeSet::new();
+    for (filename, info) in files {
+        for t in &info.tensors {
+            let first = *first_file
+                // BORROW: explicit .as_str() instead of Deref coercion
+                .entry((folder_of(filename), t.name.as_str()))
+                .or_insert(filename.as_str());
+            if first != filename.as_str() {
+                // BORROW: explicit .to_owned()/.clone() for the owned set
+                shared.insert(first.to_owned());
+                shared.insert(filename.clone());
+            }
+        }
+    }
+    shared
+}
+
+/// A tensor name with `place` (a folder or a file) in front, as in
+/// `text_encoder/text_model.final_layer_norm.weight`; the root adds nothing.
+fn placed_name(place: &str, name: &str) -> String {
+    if place.is_empty() {
+        // BORROW: explicit .to_owned() for &str → owned String
+        name.to_owned()
+    } else {
+        format!("{place}/{name}")
+    }
+}
+
+/// Keys the tensors of one side of a `diff` by name, with the folder in
+/// front for the folders in `qualified`.
+///
+/// Two files of one folder may still share a name. File names do not match
+/// from one repo to another, so the last file wins and a note says so.
+fn tensors_by_name(
+    repo_id: &str,
+    files: Vec<(String, inspect::SafetensorsHeaderInfo)>,
+    qualified: &BTreeSet<String>,
+) -> HashMap<String, inspect::TensorInfo> {
+    let mut tensors = HashMap::new();
+    let mut replaced = 0usize;
+    for (filename, info) in files {
+        let folder = folder_of(&filename);
+        let place = if qualified.contains(folder) {
+            folder
+        } else {
+            ""
+        };
+        for t in info.tensors {
+            // BORROW: explicit .as_str() instead of Deref coercion
+            let key = placed_name(place, t.name.as_str());
+            if tensors.insert(key, t).is_some() {
+                replaced += 1;
+            }
+        }
+    }
+    if replaced > 0 {
+        eprintln!(
+            "Note: {repo_id} has {replaced} {} named like one in an earlier file of the same \
+             folder; only the last copy is compared",
+            pluralize(replaced, "tensor", "tensors")
+        );
+    }
+    tensors
+}
+
+/// Reads the tensor headers of one side of a `diff`, file by file.
+///
+/// Only the `.safetensors` files a loader would read are read (from the cache
+/// or the Hub), and the others are named on stderr.
 fn collect_repo_tensors(
     repo_id: &str,
     revision: Option<&str>,
     variant: Option<&str>,
     token: Option<&str>,
     cached: bool,
-) -> Result<HashMap<String, inspect::TensorInfo>, FetchError> {
+) -> Result<Vec<(String, inspect::SafetensorsHeaderInfo)>, FetchError> {
     let config = repo_read_config(revision, token, variant)?;
-    let results: Vec<(String, inspect::SafetensorsHeaderInfo)> = if cached {
+    if cached {
         let detailed =
             inspect::inspect_repo_safetensors_cached_detailed_with_config(repo_id, &config)?;
         print_selection_notes(Some(repo_id), &detailed);
-        detailed.shards
+        Ok(detailed.shards)
     } else {
         let rt = tokio::runtime::Runtime::new().map_err(|e| FetchError::Io {
             path: PathBuf::from("<runtime>"),
@@ -8321,22 +8418,12 @@ fn collect_repo_tensors(
             inspect::inspect_repo_safetensors_detailed_with_config(repo_id, &config),
         )?;
         print_selection_notes(Some(repo_id), &remote_results);
-        remote_results
+        Ok(remote_results
             .shards
             .into_iter()
             .map(|(name, info, _source)| (name, info))
-            .collect()
-    };
-
-    let mut tensors = HashMap::new();
-    for (_filename, info) in results {
-        for t in info.tensors {
-            // BORROW: explicit .clone() for owned String key
-            tensors.insert(t.name.clone(), t);
-        }
+            .collect())
     }
-
-    Ok(tensors)
 }
 
 /// Compares tensor layouts between two model repositories.
@@ -8364,10 +8451,17 @@ fn run_diff(
     limit: Option<usize>,
     json: bool,
 ) -> Result<(), FetchError> {
-    let tensors_a = collect_repo_tensors(repo_a, revision_a, variant_a, token, cached)
+    let files_a = collect_repo_tensors(repo_a, revision_a, variant_a, token, cached)
         .map_err(|e| enrich_gated_content_error(e, repo_a, token))?;
-    let tensors_b = collect_repo_tensors(repo_b, revision_b, variant_b, token, cached)
+    let files_b = collect_repo_tensors(repo_b, revision_b, variant_b, token, cached)
         .map_err(|e| enrich_gated_content_error(e, repo_b, token))?;
+
+    // A folder qualified on one side is qualified on both, or the same
+    // tensor would have two names.
+    let mut qualified = folders_sharing_names(&files_a);
+    qualified.extend(folders_sharing_names(&files_b));
+    let tensors_a = tensors_by_name(repo_a, files_a, &qualified);
+    let tensors_b = tensors_by_name(repo_b, files_b, &qualified);
 
     // Text mode only: report every empty repo up front with a friendly hint
     // — checking both sides, not just A, so fixing repo A doesn't just
@@ -11928,7 +12022,25 @@ fn run_inspect_repo_aggregated(
 
     // BORROW: explicit .clone() to materialize owned TensorInfo for
     // renderers that take `&[TensorInfo]` rather than `&[&TensorInfo]`.
-    let tensors_owned: Vec<inspect::TensorInfo> = flat.iter().map(|(_, t)| (*t).clone()).collect();
+    let mut tensors_owned: Vec<inspect::TensorInfo> =
+        flat.iter().map(|(_, t)| (*t).clone()).collect();
+
+    // A tree holds one tensor per name, so names used twice get the place
+    // they come from in front; otherwise one would replace the other.
+    if tree {
+        let folders = folders_sharing_names(results);
+        let files = files_sharing_names(results);
+        for ((file, _), t) in flat.iter().zip(&mut tensors_owned) {
+            let folder = folder_of(file);
+            if files.contains(*file) {
+                // BORROW: explicit .as_str() instead of Deref coercion
+                t.name = placed_name(file, t.name.as_str());
+            } else if folders.contains(folder) {
+                // BORROW: explicit .as_str() instead of Deref coercion
+                t.name = placed_name(folder, t.name.as_str());
+            }
+        }
+    }
 
     let gpu_result = gpu_inputs
         .as_ref()

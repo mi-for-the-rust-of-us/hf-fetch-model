@@ -3706,6 +3706,93 @@ fn inspect_and_diff_read_the_variant_asked_for() {
     );
 }
 
+/// Stages a cached pipeline whose two text encoders use the same tensor
+/// name, as `SDXL`'s do, beside a `unet` with its own.
+fn stage_two_encoder_repo(hf_home: &std::path::Path, repo: &str) -> std::path::PathBuf {
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+    let repo = hf_home
+        .join("hub")
+        .join(format!("models--test-org--{repo}"));
+    std::fs::create_dir_all(repo.join("refs")).expect("create refs dir");
+    std::fs::write(repo.join("refs").join("main"), COMMIT).expect("write ref");
+    let snapshot = repo.join("snapshots").join(COMMIT);
+    for (folder, file, tensor) in [
+        ("text_encoder", "model.safetensors", "norm.weight"),
+        ("text_encoder_2", "model.safetensors", "norm.weight"),
+        ("unet", "diffusion_pytorch_model.safetensors", "conv.weight"),
+    ] {
+        std::fs::create_dir_all(snapshot.join(folder)).expect("create component dir");
+        std::fs::write(snapshot.join(folder).join(file), safetensors_named(tensor))
+            .expect("write weights");
+    }
+    std::fs::write(
+        snapshot.join("model_index.json"),
+        br#"{"_class_name":"P","text_encoder":["t","A"],"text_encoder_2":["t","B"],"unet":["d","U"]}"#,
+    )
+    .expect("write model index");
+    snapshot
+}
+
+#[test]
+fn components_sharing_a_tensor_name_are_all_counted() {
+    let dir = temp_hf_home();
+    stage_two_encoder_repo(dir.path(), "two");
+    let other = stage_two_encoder_repo(dir.path(), "one");
+    std::fs::remove_dir_all(other.join("text_encoder_2")).expect("drop the second encoder");
+    let hf = |args: &[&str]| run(hf_fm().env("HF_HOME", dir.path()).args(args));
+
+    let (stdout, stderr, success) = hf(&["inspect", "test-org/two", "--cached", "--tree"]);
+    assert!(success, "inspect --tree should succeed: {stderr}");
+    for expected in [
+        "text_encoder/norm.weight",
+        "text_encoder_2/norm.weight",
+        " conv.weight",
+        "3 tensors",
+    ] {
+        assert!(stdout.contains(expected), "no {expected:?} in:\n{stdout}");
+    }
+
+    // Names qualified because of `two` are qualified in `one` as well, so
+    // the encoder they both have still matches.
+    let (stdout, stderr, success) = hf(&["diff", "test-org/two", "test-org/one", "--cached"]);
+    assert!(success, "diff should succeed: {stderr}");
+    assert!(
+        stdout
+            .contains("A: 3 tensors | B: 2 tensors | only-A: 1 | only-B: 0 | differ: 0 | match: 2")
+            && stdout.contains("text_encoder_2/norm.weight"),
+        "got:\n{stdout}"
+    );
+}
+
+#[test]
+fn files_of_one_folder_sharing_a_tensor_name_are_reported() {
+    let dir = temp_hf_home();
+    let snapshot = stage_two_encoder_repo(dir.path(), "two");
+    std::fs::remove_file(snapshot.join("model_index.json")).expect("make it a plain repo");
+    for file in ["a.safetensors", "b.safetensors"] {
+        std::fs::write(snapshot.join(file), safetensors_named("lora.weight"))
+            .expect("write adapter");
+    }
+    let hf = |args: &[&str]| run(hf_fm().env("HF_HOME", dir.path()).args(args));
+
+    let (stdout, _stderr, success) = hf(&["inspect", "test-org/two", "--cached", "--tree"]);
+    assert!(success);
+    assert!(
+        stdout.contains("a.safetensors/lora.weight")
+            && stdout.contains("b.safetensors/lora.weight")
+            && stdout.contains("5 tensors"),
+        "got:\n{stdout}"
+    );
+
+    let (stdout, stderr, success) = hf(&["diff", "test-org/two", "test-org/two", "--cached"]);
+    assert!(success);
+    assert!(stdout.contains("match: 4"), "got:\n{stdout}");
+    assert!(
+        stderr.contains("test-org/two has 1 tensor named like one in an earlier file"),
+        "got:\n{stderr}"
+    );
+}
+
 #[test]
 fn inspect_variant_conflicts_with_a_file_name() {
     let (_stdout, stderr, success) = run(hf_fm().args([

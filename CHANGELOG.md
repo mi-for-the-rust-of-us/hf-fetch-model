@@ -44,6 +44,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     matches the root weights' is a second copy, even without an index.
 
   Each file left out is named on stderr with the reason.
+- **`diff` and `inspect --tree` no longer lose tensors when two components
+  of a pipeline use the same names.** SDXL's two text encoders share 196
+  names, so `diff` compared 2,445 of its 2,641 tensors and the tree showed
+  as many. Folders that share names now put theirs in front, as in
+  `text_encoder_2/text_model.final_layer_norm.weight`, on both sides of a
+  `diff`. When two files of one folder share a name, `--tree` shows both,
+  and `diff` compares the last copy, as before, and now says so.
 
 ## [0.14.3] — Repo-level reads follow the shard index
 
