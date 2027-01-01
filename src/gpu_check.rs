@@ -435,9 +435,9 @@ fn mamba2_state_bytes_per_layer(cfg: &ModelConfig, elem_bytes: u8) -> Option<u64
 ///
 /// Each was measured in `transformers` 5.27.1 (see the v0.14.6 roadmap
 /// section), except `kimi_k2`, which engines run with `deepseek_v3`'s code.
-/// A list, because a config does not always say when its layout differs:
-/// Ling-3.0 (`bailing_hybrid`) mixes in linear attention without a field that
-/// tells.
+/// A list, because a config can state another layout in a field of its own:
+/// Ling-3.0 (`bailing_hybrid`) mixes in linear attention and says so only
+/// through `layer_group_size`.
 const MLA_LATENT_TYPES: &[&str] = &[
     "axk1",
     "deepseek_v2",

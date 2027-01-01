@@ -1485,7 +1485,7 @@ Run on 2027-01-01 with `transformers` 5.27.1: a tiny random model of each archit
 | `dots3_note_text` | more than the formula: some layers use a sliding window instead |
 | `bailing_hybrid`, `kimi_linear`, `glm5_next_text`, `longcat_flash`, `hy_v4_vl_text` | not measured: the tiny model did not run. The first three mix in linear attention. |
 
-**What it changed.** The plan was to apply the formula to every config with the two dimensions, except two models known to differ. That would have been wrong without a word for Ling-3.0 (`bailing_hybrid`), a hybrid whose published config has nothing hf-fm could recognise it by. So hf-fm budgets the model types it has a reason to trust, and says why it skips the others.
+**What it changed.** The plan was to apply the formula to every config with the two dimensions, except two models known to differ. That would have been wrong without a word for Ling-3.0 (`bailing_hybrid`), a hybrid that says so only through `layer_group_size`, a field of its own that hf-fm does not read. So hf-fm budgets the model types it has a reason to trust, and says why it skips the others.
 
 **Which engines cache this.**
 
@@ -1520,7 +1520,28 @@ Run with the `plan-in-a-pr` skill: this section is the first commit, on the `pla
 
 **Verdicts can change.** A model said to fit on its weights alone may now be said not to. That is the purpose, and the changelog says so.
 
-**Out of scope:** the extra prediction layers (`num_nextn_predict_layers`), which engines cache only for speculative decoding; hybrid models that use MLA on some layers; quantized KV caches; and GGUF-only repos, which have no `config.json` to read.
+**Out of scope:** the extra prediction layers (`num_nextn_predict_layers`), which engines cache only for speculative decoding; hybrid models that use MLA on some layers, and Mistral Large 4 (both in v0.14.7); quantized KV caches; and GGUF-only repos, which have no `config.json` to read.
+
+---
+
+### v0.14.7 — The KV cache of MLA models with mixed layers
+
+**Theme.** v0.14.6 sizes the MLA models in which every layer caches the same thing. Four known models need one more rule each, and their configs state it. Planned for 2027-01-02.
+
+| Model | What the config says | What hf-fm would do |
+|---|---|---|
+| Ling-3.0 (`bailing_hybrid`) | `layer_group_size`: the last layer of each group uses MLA, the others linear attention. In Ling-3.0-tiny, 6 layers of 24. | Count the MLA layers only. |
+| Kimi-Linear (`kimi_linear`) | `linear_attn_config.full_attn_layers`: 7 layers of 27, numbered from 1. | The same. |
+| GLM-5.3-Flash (`glm5_next`) | `layer_types`: 11 layers of 45 use MLA, with `qk_rope_head_dim` 0. `index_kpool` 4: the indexer groups its keys. `indexer_types` says `full` for all 45 layers, linear ones included. | The same, plus the indexer on those 11 layers, at the size a measurement gives. |
+| Mistral Large 4 (`mistral_large4`) | `no_rope_layers`: 18 layers of 72 cache no `qk_rope_head_dim` part. `kv_source_layers`: 9 of those 18 reuse the cache of layer 35. | Size each layer, and count a shared cache once. |
+
+**Ling-3.0 comes first.** One repo of its tiny version showed about 390,000 downloads on 2027-01-01.
+
+**Measured before any code,** as in v0.14.6: a tiny random model of each in `transformers`, its cache counted. The first three did not run in the v0.14.6 probe, and the cache sharing of Mistral Large 4 was read in the source but not exercised. A model that cannot be measured stays skipped.
+
+**The linear-attention layers** keep a fixed state that does not grow with context. It is shown on its own line, as for the Mamba hybrids: computed if the measurement settles its size, `excluded` otherwise.
+
+**Engines can differ.** `llama.cpp` and vLLM are read for each model before its figure is printed, as they were for MiniCPM3, which stays skipped because they disagree.
 
 ---
 
