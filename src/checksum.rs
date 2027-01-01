@@ -114,9 +114,8 @@ mod tests {
     #[tokio::test]
     async fn test_compute_sha256_known_value() {
         // SHA256("hello\n") = 5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03
-        let dir = std::env::temp_dir().join("hf_fetch_model_test_sha256");
-        let _ = std::fs::create_dir_all(&dir);
-        let file_path = dir.join("hello.txt");
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("hello.txt");
         {
             let mut f = std::fs::File::create(&file_path).unwrap();
             f.write_all(b"hello\n").unwrap();
@@ -127,15 +126,12 @@ mod tests {
             hex,
             "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn test_verify_sha256_match() {
-        let dir = std::env::temp_dir().join("hf_fetch_model_test_verify");
-        let _ = std::fs::create_dir_all(&dir);
-        let file_path = dir.join("verify.txt");
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("verify.txt");
         {
             let mut f = std::fs::File::create(&file_path).unwrap();
             f.write_all(b"hello\n").unwrap();
@@ -148,15 +144,12 @@ mod tests {
         )
         .await;
         assert!(result.is_ok());
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn test_verify_sha256_mismatch() {
-        let dir = std::env::temp_dir().join("hf_fetch_model_test_mismatch");
-        let _ = std::fs::create_dir_all(&dir);
-        let file_path = dir.join("mismatch.txt");
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("mismatch.txt");
         {
             let mut f = std::fs::File::create(&file_path).unwrap();
             f.write_all(b"hello\n").unwrap();
@@ -164,7 +157,5 @@ mod tests {
 
         let result = verify_sha256(&file_path, "mismatch.txt", "0000000000000000").await;
         assert!(result.is_err());
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
