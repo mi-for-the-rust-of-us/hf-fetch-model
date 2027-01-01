@@ -1360,9 +1360,9 @@ The plan held, with these differences:
 
 Smaller findings were fixed too, in the help, the docs and the annotations, with three left as they are: the `pytorch_model` and `weights` prefixes, which `diffusers` accepts but no sampled pipeline uses for `.safetensors`; a single file beside its own shards, which is still downloaded in both forms, since the names do not say they match; and `transformers` trying `model.safetensors` before the index, which changes which copy a report reads, not the count. `status` and `list-files` with the preset, and the second listing a download requests for sizes, have no offline test of their own: they go through the same `choose_files` as the plan, which has, and were run against the Hub.
 
-**Against `diffusers` 0.44.0,** the preset's file selection was compared repo by repo: 89 plain pipelines and 57 variants, 146 of 146 identical, run again after the fixes. Repos `diffusers` refuses are not in the count. The Hub table above came out as expected. FLUX.1-schnell was checked without a token only: a note, and no failure.
+**Against `diffusers` 0.44.0,** the preset's file selection was compared repo by repo: 89 plain pipelines and 57 variants, 146 of 146 identical, run again after the fixes. Repos `diffusers` refuses are not in the count. The Hub table above came out as expected. FLUX.1-schnell is gated: without a token (401), and with one whose account has not accepted the license (403), the dry run prints the note and does not fail. The pipeline rule was checked on its real file list with the `model_index.json` of the public copy `unsloth/FLUX.1-schnell`: 31.41 GiB, with `flux1-schnell.safetensors` and `ae.safetensors` (22.46 GiB) left out.
 
-**Status: implemented** on 2027-01-01, for release the weekend of 2027-01-02.
+**Status: implemented** on 2027-01-01 in [#44](https://github.com/mi-for-the-rust-of-us/hf-fetch-model/pull/44), for release the weekend of 2027-01-02.
 
 ---
 
