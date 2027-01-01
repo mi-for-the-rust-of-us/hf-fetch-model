@@ -68,6 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `reqwest` 0.13.6, `aws-lc-rs` 1.20.0 and `aws-lc-sys` 0.48.0. The
   `ClientHello` is unchanged: `tests/tls.rs` still reads `X25519MLKEM768`
   first from every client.
+- **The FAQ and `SECURITY.md` say how hf-fm stands against CNSA 2.0:** it is
+  not compliant, and why. The FAQ cites RFC 10024 for the hybrid key
+  exchange, and a new measurement of nine HuggingFace hosts.
 
 ### Fixed
 

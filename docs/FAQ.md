@@ -162,7 +162,17 @@ cargo update -p rustls -p rustls-webpki
 
 ### Are hf-fm's connections post-quantum?
 
-Yes, with every HuggingFace host that supports it: of the seven hf-fm has been seen to reach, on 2026-12-19 all but the legacy `cdn-lfs.hf.co`. Since v0.14.1, hf-fm requires `rustls` 0.23.49, which offers the hybrid key exchange `X25519MLKEM768` (classical `X25519` plus the post-quantum ML-KEM-768) first and falls back to a classical group, P-384 first, for a server without it. Versions 0.11.3 to 0.14.0, built from their published lockfiles, offered it last, so they got it only from servers that asked for it with a HelloRetryRequest, as HuggingFace's do, at the cost of one more round trip per first handshake. It protects the key exchange against "record now, decrypt later"; the certificates that authenticate the servers are still classical.
+Their key exchange is, with every HuggingFace host that supports it: of nine measured on 2027-01-01, all but the legacy `cdn-lfs.hf.co`. Since v0.14.1, hf-fm requires `rustls` 0.23.49, which offers the hybrid key exchange `X25519MLKEM768` (classical `X25519` plus the post-quantum ML-KEM-768, standardised in [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024)) first and falls back to a classical group, P-384 first, for a server without it. Versions 0.11.3 to 0.14.0, built from their published lockfiles, offered it last, so they got it only from servers that asked for it with a HelloRetryRequest, as HuggingFace's do, at the cost of one more round trip per first handshake. It protects the key exchange against "record now, decrypt later"; the certificates that authenticate the servers are still classical.
+
+**Is that CNSA 2.0 compliant?** No. CNSA 2.0 is the NSA's algorithm suite for US national security systems, and it asks for more than hf-fm or the Hub offers today:
+
+| | CNSA 2.0 | An hf-fm connection to the Hub |
+|---|---|---|
+| Key exchange | ML-KEM-1024 | ML-KEM-768, in a hybrid with `X25519` |
+| Server certificate | ML-DSA-87 | RSA-2048 with SHA-256, on all nine hosts |
+| Encryption | AES-256 | AES-256 or AES-128, as the server picks; several pick AES-128 |
+
+The certificates are the servers' to change. None of the nine accepted ML-KEM-1024 alone, and two accepted it in a hybrid (`SecP384r1MLKEM1024`). hf-fm keeps the classical fallback because `cdn-lfs.hf.co` still needs it. For everyone else the hybrid already answers the pressing risk: traffic recorded today and decrypted once a quantum computer exists. A forged certificate would need that computer at the moment of the connection.
 
 ### Is the `hf-fm` binary code-signed? Why did my antivirus flag it?
 
