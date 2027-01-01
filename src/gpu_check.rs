@@ -196,8 +196,8 @@ pub fn dominant_dtype_label(tensors: &[TensorInfo]) -> String {
 /// How a KV-cache estimate was derived — drives the rendered caveat and the
 /// `--json` `kv_cache.path` tag.
 ///
-/// `#[non_exhaustive]` so adding KV-path variants (e.g. a future `MLA`
-/// estimate) stays non-breaking; all current match sites live in this module.
+/// `#[non_exhaustive]` so adding KV-path variants stays non-breaking; all
+/// current match sites live in this module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum KvCachePath {
@@ -221,12 +221,22 @@ pub enum KvCachePath {
         /// Sliding-window span in tokens.
         window: u32,
     },
-    /// Multi-head latent attention (`DeepSeek`): the naive formula overestimates
-    /// by roughly 10×, so the estimate is skipped. The latent-KV size is
-    /// approximately `num_layers × (kv_lora_rank + qk_rope_head_dim) ×
-    /// seq_len × elem_bytes` (no head multiply, no K/V doubling) — recorded
-    /// here for a future `--mla-estimate`.
-    MlaSkipped,
+    /// Multi-head latent attention (`DeepSeek`, Kimi K2, GLM-5): each layer
+    /// caches one compressed vector per token, with no head multiply and no
+    /// K/V doubling. Holds for engines that cache the latent; one that expands
+    /// it to full heads needs far more.
+    Mla {
+        /// Values cached per token and layer: `kv_lora_rank + qk_rope_head_dim`.
+        latent: u32,
+        /// Sparse-attention indexer keys cached beside the latent, if any.
+        indexer: Option<MlaIndexer>,
+    },
+    /// Multi-head latent attention whose cache layout is not known well enough
+    /// to size; `reason` is the user-facing wording.
+    MlaSkipped {
+        /// Short human-readable explanation (unchecked model type, …).
+        reason: &'static str,
+    },
     /// The estimate could not be computed; `reason` is the user-facing wording.
     Unavailable {
         /// Short human-readable explanation (no config, missing dims, …).
@@ -249,6 +259,16 @@ pub enum KvCachePath {
     },
 }
 
+/// Indexer keys of `DeepSeek` sparse attention, cached beside the `MLA` latent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::exhaustive_structs)] // EXHAUSTIVE: crate-private; binary owns all construction sites
+pub struct MlaIndexer {
+    /// Values per token in one layer's indexer key (`index_head_dim`).
+    pub dim: u32,
+    /// Number of layers with an indexer of their own.
+    pub layers: u32,
+}
+
 impl KvCachePath {
     /// Stable `snake_case` tag for the `--json` `kv_cache.path` field.
     #[must_use]
@@ -257,7 +277,8 @@ impl KvCachePath {
             Self::Exact => "exact",
             Self::SlidingWindowCapped { .. } => "sliding_window_capped",
             Self::SlidingWindowPartial { .. } => "sliding_window_partial",
-            Self::MlaSkipped => "mla_skipped",
+            Self::Mla { .. } => "mla",
+            Self::MlaSkipped { .. } => "mla_skipped",
             Self::Unavailable { .. } => "unavailable",
             Self::Hybrid { .. } => "hybrid",
         }
@@ -410,6 +431,127 @@ fn mamba2_state_bytes_per_layer(cfg: &ModelConfig, elem_bytes: u8) -> Option<u64
     )
 }
 
+/// `MLA` model types whose cache is the latent alone.
+///
+/// Each was measured in `transformers` 5.27.1 (see the v0.14.6 roadmap
+/// section), except `kimi_k2`, which engines run with `deepseek_v3`'s code.
+/// A list, because a config can state another layout in a field of its own:
+/// Ling-3.0 (`bailing_hybrid`) mixes in linear attention and says so only
+/// through `layer_group_size`.
+const MLA_LATENT_TYPES: &[&str] = &[
+    "axk1",
+    "deepseek_v2",
+    "deepseek_v3",
+    "glm4_moe_lite",
+    "kimi_k2",
+    "mistral4",
+    "sarvam_mla",
+    "youtu",
+];
+
+/// `MLA` model types that also cache sparse-attention indexer keys, measured
+/// like [`MLA_LATENT_TYPES`].
+const MLA_INDEXED_TYPES: &[&str] = &["axk2", "deepseek_v32", "glm_moe_dsa", "hy_v4", "hy_v4_vl"];
+
+/// Estimates the KV cache of a multi-head latent attention model whose latent
+/// rank is `rank`, or says why it cannot.
+fn mla_kv_cache_bytes(
+    cfg: &ModelConfig,
+    rank: u32,
+    seq_len: u64,
+    kv_elem_bytes: u8,
+) -> (Option<u64>, KvCachePath) {
+    let skipped = |reason| (None, KvCachePath::MlaSkipped { reason });
+
+    // BORROW: explicit .as_deref() for Option<String> → &str
+    let model_type = cfg.model_type.as_deref().unwrap_or_default();
+    let has_indexer = MLA_INDEXED_TYPES.contains(&model_type);
+    if !has_indexer && !MLA_LATENT_TYPES.contains(&model_type) {
+        return skipped("model type not checked by hf-fm");
+    }
+
+    let missing_dims = "config.json missing MLA dims";
+    let (Some(layers), Some(rope_dim)) = (
+        cfg.num_hidden_layers.filter(|n| *n > 0),
+        cfg.qk_rope_head_dim,
+    ) else {
+        return skipped(missing_dims);
+    };
+
+    // A listed type can still ship a config with another layout.
+    let plain_layers = cfg.layer_types.as_ref().is_none_or(|types| {
+        types.iter().all(|t| {
+            // BORROW: explicit .as_str() to match on the String
+            matches!(
+                t.as_str(),
+                "attention" | "full_attention" | "indexed_attention" | "deepseek_sparse_attention"
+            )
+        })
+    });
+    let windowed =
+        cfg.use_sliding_window != Some(false) && cfg.sliding_window.is_some_and(|w| w > 0);
+    if !plain_layers || windowed || classify_hybrid_layers(cfg).is_some() {
+        return skipped("layers of several kinds");
+    }
+
+    // Re-quantized GLM-5 and DeepSeek-V3.2 repos can carry an older model type.
+    // Engines then disagree: some go by the type, others by the indexer fields.
+    let states_indexer = cfg.index_head_dim.is_some_and(|d| d > 0) || cfg.indexer_types.is_some();
+    if !has_indexer && states_indexer {
+        return skipped("config.json has an indexer its model type lacks");
+    }
+
+    let indexer = if has_indexer {
+        let Some(dim) = cfg.index_head_dim else {
+            return skipped(missing_dims);
+        };
+        let Some(own) = own_indexer_layers(cfg, model_type, layers) else {
+            return skipped("unknown indexer layout");
+        };
+        Some(MlaIndexer { dim, layers: own })
+    } else {
+        None
+    };
+
+    let latent = rank.saturating_add(rope_dim);
+    let latent_values = u64::from(latent).saturating_mul(u64::from(layers));
+    let indexer_values =
+        indexer.map_or(0, |i| u64::from(i.dim).saturating_mul(u64::from(i.layers)));
+    let bytes = latent_values
+        .saturating_add(indexer_values)
+        .saturating_mul(u64::from(kv_elem_bytes))
+        .saturating_mul(seq_len);
+    (Some(bytes), KvCachePath::Mla { latent, indexer })
+}
+
+/// Counts the layers, among the first `layers`, that run their own indexer.
+///
+/// Every layer does when `indexer_types` is absent, except in Hy4, which
+/// defaults to a period, and in a config that states one (`index_topk_freq`):
+/// engines do not read those alike, so the answer is `None`. It is `None` too
+/// when the list is shorter than the model or holds a mode other than `"full"`
+/// / `"shared"`.
+fn own_indexer_layers(cfg: &ModelConfig, model_type: &str, layers: u32) -> Option<u32> {
+    let Some(types) = &cfg.indexer_types else {
+        let periodic = matches!(model_type, "hy_v4" | "hy_v4_vl")
+            || cfg.index_topk_freq.is_some_and(|freq| freq > 1);
+        return (!periodic).then_some(layers);
+    };
+    let modes = types.get(..usize::try_from(layers).ok()?)?;
+    let mut own = 0u32;
+    // EXPLICIT: an unknown mode returns early; a fold would hide it.
+    for mode in modes {
+        // BORROW: explicit .as_str() to match on the String
+        match mode.as_str() {
+            "full" => own = own.saturating_add(1),
+            // EXPLICIT: a shared layer caches no indexer key.
+            "shared" => {}
+            _ => return None,
+        }
+    }
+    Some(own)
+}
+
 /// Estimates KV-cache bytes for a transformer at context length `seq_len`.
 ///
 /// Pure — no I/O. Returns `(Some(bytes), path)` for a computable estimate and
@@ -423,18 +565,21 @@ fn mamba2_state_bytes_per_layer(cfg: &ModelConfig, elem_bytes: u8) -> Option<u64
 /// the KV element size — the model's activation dtype, **independent of weight
 /// quantization** (the caller derives it from the config's `torch_dtype`).
 ///
-/// Limitations: multi-head latent attention (`DeepSeek` `MLA`) is skipped, and
-/// mixed local/global sliding-window layouts are approximated by layer count
-/// (within a few percent). Both are reported via the returned [`KvCachePath`].
+/// Multi-head latent attention (`MLA`) has its own formula, applied to the model
+/// types whose cache was checked ([`KvCachePath::Mla`]).
+///
+/// Limitations: other `MLA` model types are skipped, and mixed local/global
+/// sliding-window layouts are approximated by layer count (within a few
+/// percent). Both are reported via the returned [`KvCachePath`].
 #[must_use]
 pub fn kv_cache_bytes(
     cfg: &ModelConfig,
     seq_len: u64,
     kv_elem_bytes: u8,
 ) -> (Option<u64>, KvCachePath) {
-    // MLA: latent attention compresses K/V; the naive formula does not apply.
-    if cfg.kv_lora_rank.is_some() {
-        return (None, KvCachePath::MlaSkipped);
+    // MLA: latent attention compresses K/V; the per-head formula does not apply.
+    if let Some(rank) = cfg.kv_lora_rank.filter(|r| *r > 0) {
+        return mla_kv_cache_bytes(cfg, rank, seq_len, kv_elem_bytes);
     }
 
     let unavailable = KvCachePath::Unavailable {
@@ -586,9 +731,9 @@ fn print_kv_line(kv: &KvComputed) {
 
     let Some(bytes) = kv.bytes else {
         match &kv.path {
-            KvCachePath::MlaSkipped => println!(
-                "  KV cache:       skipped (MLA / latent attention \u{2014} naive estimate unreliable)"
-            ),
+            KvCachePath::MlaSkipped { reason } => {
+                println!("  KV cache:       skipped (MLA / latent attention: {reason})");
+            }
             KvCachePath::Unavailable { reason } => {
                 println!("  KV cache:       unavailable ({reason})");
             }
@@ -596,6 +741,7 @@ fn print_kv_line(kv: &KvComputed) {
             KvCachePath::Exact
             | KvCachePath::SlidingWindowCapped { .. }
             | KvCachePath::SlidingWindowPartial { .. }
+            | KvCachePath::Mla { .. }
             | KvCachePath::Hybrid { .. } => {
                 println!("  KV cache:       unavailable");
             }
@@ -612,9 +758,19 @@ fn print_kv_line(kv: &KvComputed) {
             global_layers,
             ..
         } => format!("  (approx; {local_layers} local + {global_layers} global layers)"),
+        KvCachePath::Mla {
+            latent,
+            indexer: None,
+        } => format!("  (MLA: {latent} values per token and layer)"),
+        KvCachePath::Mla {
+            latent,
+            indexer: Some(MlaIndexer { dim, layers }),
+        } => format!(
+            "  (MLA: {latent} values per token and layer, + {dim} for the indexer on {layers} layers)"
+        ),
         // Exact needs no caveat; Hybrid returned above; None-bytes never reach here.
         KvCachePath::Exact
-        | KvCachePath::MlaSkipped
+        | KvCachePath::MlaSkipped { .. }
         | KvCachePath::Unavailable { .. }
         | KvCachePath::Hybrid { .. } => String::new(),
     };
@@ -787,7 +943,9 @@ pub fn print_gpu_check(
 ///
 /// `bytes` / `elem_bytes` are present only for a computable estimate; `window`
 /// (+ `local_layers` / `global_layers`) accompany the sliding-window paths;
-/// `reason` accompanies the unavailable path. `path` is always present.
+/// `latent_dim` (+ `indexer_dim` / `indexer_layers`) accompany the MLA path;
+/// `reason` accompanies the unavailable and MLA-skipped paths. `path` is always
+/// present.
 fn kv_cache_json(kv: &KvComputed) -> serde_json::Value {
     let mut obj = serde_json::Map::new();
     obj.insert(
@@ -830,7 +988,23 @@ fn kv_cache_json(kv: &KvComputed) -> serde_json::Value {
                 serde_json::Value::Number((*global_layers).into()),
             );
         }
-        KvCachePath::Unavailable { reason } => {
+        KvCachePath::Mla { latent, indexer } => {
+            obj.insert(
+                "latent_dim".to_owned(),
+                serde_json::Value::Number((*latent).into()),
+            );
+            if let Some(i) = indexer {
+                obj.insert(
+                    "indexer_dim".to_owned(),
+                    serde_json::Value::Number(i.dim.into()),
+                );
+                obj.insert(
+                    "indexer_layers".to_owned(),
+                    serde_json::Value::Number(i.layers.into()),
+                );
+            }
+        }
+        KvCachePath::Unavailable { reason } | KvCachePath::MlaSkipped { reason } => {
             obj.insert(
                 "reason".to_owned(),
                 serde_json::Value::String((*reason).to_owned()),
@@ -861,8 +1035,8 @@ fn kv_cache_json(kv: &KvComputed) -> serde_json::Value {
                 );
             }
         }
-        // EXPLICIT: Exact / MlaSkipped carry no extra JSON fields.
-        KvCachePath::Exact | KvCachePath::MlaSkipped => {}
+        // EXPLICIT: Exact carries no extra JSON fields.
+        KvCachePath::Exact => {}
     }
     serde_json::Value::Object(obj)
 }
@@ -1056,9 +1230,9 @@ mod tests {
     )]
 
     use super::{
-        GpuCheckResult, KvCachePath, KvComputed, classify_hybrid_layers, dominant_dtype_label,
-        format_params, friendly_error, gpu_check_json, kv_cache_bytes,
-        mamba2_state_bytes_per_layer, sum_tensor_bytes,
+        GpuCheckResult, KvCachePath, KvComputed, MlaIndexer, classify_hybrid_layers,
+        dominant_dtype_label, format_params, friendly_error, gpu_check_json, kv_cache_bytes,
+        kv_cache_json, mamba2_state_bytes_per_layer, sum_tensor_bytes,
     };
     use hf_fetch_model::inspect::{ModelConfig, TensorInfo, torch_dtype_bytes};
     use hypomnesis::GpuDeviceInfo;
@@ -1237,15 +1411,237 @@ mod tests {
         assert_eq!(path, KvCachePath::Exact);
     }
 
-    #[test]
-    fn kv_mla_skipped() {
-        let mut c = model(27, 16, Some(16), None);
-        c.model_type = Some("deepseek_v2".to_owned());
+    /// An `MLA` config with the dimensions every `DeepSeek` model ships
+    /// (`kv_lora_rank` 512, `qk_rope_head_dim` 64).
+    fn mla_model(model_type: &str, layers: u32) -> ModelConfig {
+        let mut c = model(layers, 64, Some(64), None);
+        c.model_type = Some(model_type.to_owned());
         c.kv_lora_rank = Some(512);
         c.qk_rope_head_dim = Some(64);
-        let (bytes, path) = kv_cache_bytes(&c, 4096, 2);
-        assert_eq!(bytes, None);
-        assert_eq!(path, KvCachePath::MlaSkipped);
+        c
+    }
+
+    /// The reason an `MLA` config is skipped for, or a panic if it is sized.
+    fn mla_skip_reason(c: &ModelConfig) -> &'static str {
+        match kv_cache_bytes(c, 4096, 2) {
+            (None, KvCachePath::MlaSkipped { reason }) => reason,
+            other => panic!("expected a skip, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn kv_mla_latent_models() {
+        let latent_only = KvCachePath::Mla {
+            latent: 576,
+            indexer: None,
+        };
+        // DeepSeek-V2-Lite: 27 * 576 * 32768 * 2.
+        let (bytes, path) = kv_cache_bytes(&mla_model("deepseek_v2", 27), 32_768, 2);
+        assert_eq!(bytes, Some(1_019_215_872));
+        assert_eq!(path, latent_only);
+        // DeepSeek-V3 and Kimi K2: 61 * 576 * 32768 * 2.
+        for model_type in ["deepseek_v3", "kimi_k2"] {
+            let (bytes, path) = kv_cache_bytes(&mla_model(model_type, 61), 32_768, 2);
+            assert_eq!(bytes, Some(2_302_672_896));
+            assert_eq!(path, latent_only);
+        }
+    }
+
+    #[test]
+    fn kv_mla_indexer_on_every_layer() {
+        // DeepSeek-V3.2: 61 * (576 + 128) * 32768 * 2.
+        let mut c = mla_model("deepseek_v32", 61);
+        c.index_head_dim = Some(128);
+        let (bytes, path) = kv_cache_bytes(&c, 32_768, 2);
+        assert_eq!(bytes, Some(2_814_377_984));
+        assert_eq!(
+            path,
+            KvCachePath::Mla {
+                latent: 576,
+                indexer: Some(MlaIndexer {
+                    dim: 128,
+                    layers: 61,
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn kv_mla_shared_indexers_are_not_counted() {
+        // GLM-5.2: 78 layers, 21 with their own indexer (0, 1, 2, then every 4th).
+        // (78 * 576 + 21 * 128) * 32768 * 2.
+        let mut c = mla_model("glm_moe_dsa", 78);
+        c.index_head_dim = Some(128);
+        c.indexer_types = Some(
+            (0u32..78)
+                .map(|i| {
+                    if i < 2 || i % 4 == 2 {
+                        "full"
+                    } else {
+                        "shared"
+                    }
+                    .to_owned()
+                })
+                .collect(),
+        );
+        let (bytes, path) = kv_cache_bytes(&c, 32_768, 2);
+        assert_eq!(bytes, Some(3_120_562_176));
+        assert_eq!(
+            path,
+            KvCachePath::Mla {
+                latent: 576,
+                indexer: Some(MlaIndexer {
+                    dim: 128,
+                    layers: 21,
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn kv_mla_every_listed_type_is_sized() {
+        // Spelled out rather than read from the lists, so that a type dropped
+        // from one, or moved to the other, fails here.
+        for model_type in [
+            "axk1",
+            "deepseek_v2",
+            "deepseek_v3",
+            "glm4_moe_lite",
+            "kimi_k2",
+            "mistral4",
+            "sarvam_mla",
+            "youtu",
+        ] {
+            let (bytes, _) = kv_cache_bytes(&mla_model(model_type, 2), 10, 2);
+            assert_eq!(bytes, Some(2 * 576 * 10 * 2), "{model_type}");
+        }
+        for model_type in ["axk2", "deepseek_v32", "glm_moe_dsa", "hy_v4", "hy_v4_vl"] {
+            let mut c = mla_model(model_type, 2);
+            c.index_head_dim = Some(128);
+            c.indexer_types = Some(vec!["full".to_owned(), "shared".to_owned()]);
+            let (bytes, _) = kv_cache_bytes(&c, 10, 2);
+            assert_eq!(bytes, Some((2 * 576 + 128) * 10 * 2), "{model_type}");
+        }
+    }
+
+    #[test]
+    fn kv_mla_skips_an_indexer_the_model_type_lacks() {
+        // A GLM-5 or DeepSeek-V3.2 checkpoint republished as `deepseek_v3`.
+        let reason = "config.json has an indexer its model type lacks";
+        let mut c = mla_model("deepseek_v3", 2);
+        c.index_head_dim = Some(128);
+        assert_eq!(mla_skip_reason(&c), reason);
+        let mut c = mla_model("deepseek_v3", 2);
+        c.indexer_types = Some(vec!["full".to_owned(), "shared".to_owned()]);
+        assert_eq!(mla_skip_reason(&c), reason);
+    }
+
+    #[test]
+    fn kv_mla_skips_a_periodic_indexer_without_its_list() {
+        let mut c = mla_model("hy_v4", 2);
+        c.index_head_dim = Some(128);
+        assert_eq!(mla_skip_reason(&c), "unknown indexer layout");
+        let mut c = mla_model("deepseek_v32", 2);
+        c.index_head_dim = Some(128);
+        c.index_topk_freq = Some(4);
+        assert_eq!(mla_skip_reason(&c), "unknown indexer layout");
+        // A period of 1 is every layer.
+        c.index_topk_freq = Some(1);
+        let (bytes, _) = kv_cache_bytes(&c, 10, 2);
+        assert_eq!(bytes, Some(2 * (576 + 128) * 10 * 2));
+    }
+
+    #[test]
+    fn kv_mla_skips_unchecked_model_types() {
+        for model_type in [
+            "minicpm3",
+            "kimi_linear",
+            "bailing_hybrid",
+            "mistral_large4_text",
+        ] {
+            assert_eq!(
+                mla_skip_reason(&mla_model(model_type, 27)),
+                "model type not checked by hf-fm"
+            );
+        }
+        let mut c = mla_model("deepseek_v3", 61);
+        c.model_type = None;
+        assert_eq!(mla_skip_reason(&c), "model type not checked by hf-fm");
+    }
+
+    #[test]
+    fn kv_mla_skips_missing_dims() {
+        let missing = "config.json missing MLA dims";
+        let mut c = mla_model("deepseek_v3", 61);
+        c.qk_rope_head_dim = None;
+        assert_eq!(mla_skip_reason(&c), missing);
+        let mut c = mla_model("deepseek_v3", 61);
+        c.num_hidden_layers = None;
+        assert_eq!(mla_skip_reason(&c), missing);
+        // An indexed model whose indexer dimension is not stated.
+        assert_eq!(mla_skip_reason(&mla_model("glm_moe_dsa", 78)), missing);
+    }
+
+    #[test]
+    fn kv_mla_skips_other_layouts() {
+        let mixed = "layers of several kinds";
+        let mut c = mla_model("deepseek_v3", 2);
+        c.layer_types = Some(vec![
+            "full_attention".to_owned(),
+            "linear_attention".to_owned(),
+        ]);
+        assert_eq!(mla_skip_reason(&c), mixed);
+        let mut c = mla_model("deepseek_v3", 2);
+        c.sliding_window = Some(512);
+        assert_eq!(mla_skip_reason(&c), mixed);
+
+        // Indexer modes: too few for the layers, then one hf-fm does not know.
+        for modes in [vec!["full"], vec!["full", "pooled"]] {
+            let mut c = mla_model("glm_moe_dsa", 2);
+            c.index_head_dim = Some(128);
+            c.indexer_types = Some(modes.into_iter().map(str::to_owned).collect());
+            assert_eq!(mla_skip_reason(&c), "unknown indexer layout");
+        }
+    }
+
+    #[test]
+    fn kv_zero_latent_rank_is_not_mla() {
+        let mut c = model(1, 1, Some(1), Some(1));
+        c.kv_lora_rank = Some(0);
+        assert_eq!(kv_cache_bytes(&c, 100, 2), (Some(400), KvCachePath::Exact));
+    }
+
+    #[test]
+    fn kv_cache_json_mla_fields() {
+        let kv = |bytes, path| KvComputed {
+            context: 10,
+            elem_bytes: 2,
+            dtype_label: "BF16".to_owned(),
+            bytes,
+            path,
+        };
+        let sized = kv_cache_json(&kv(
+            Some(40),
+            KvCachePath::Mla {
+                latent: 576,
+                indexer: Some(MlaIndexer {
+                    dim: 128,
+                    layers: 21,
+                }),
+            },
+        ));
+        assert_eq!(
+            sized,
+            serde_json::json!({
+                "context": 10, "path": "mla", "elem_bytes": 2, "bytes": 40,
+                "latent_dim": 576, "indexer_dim": 128, "indexer_layers": 21,
+            })
+        );
+        let skipped = kv_cache_json(&kv(None, KvCachePath::MlaSkipped { reason: "why" }));
+        assert_eq!(
+            skipped,
+            serde_json::json!({ "context": 10, "path": "mla_skipped", "reason": "why" })
+        );
     }
 
     #[test]
@@ -1279,7 +1675,10 @@ mod tests {
     #[test]
     fn kv_cache_path_json_tags() {
         assert_eq!(KvCachePath::Exact.json_tag(), "exact");
-        assert_eq!(KvCachePath::MlaSkipped.json_tag(), "mla_skipped");
+        assert_eq!(
+            KvCachePath::MlaSkipped { reason: "x" }.json_tag(),
+            "mla_skipped"
+        );
         assert_eq!(
             KvCachePath::SlidingWindowCapped { window: 1 }.json_tag(),
             "sliding_window_capped"

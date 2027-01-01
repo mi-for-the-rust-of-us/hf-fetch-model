@@ -403,8 +403,9 @@ pub struct ModelConfig {
     pub head_dim: Option<u32>,
     /// Model hidden size, used to derive `head_dim` when it is not explicit.
     pub hidden_size: Option<u32>,
-    /// Activation dtype spelling (`"bfloat16"`, `"float16"`, …); sizes the
-    /// KV-cache element via [`torch_dtype_bytes`].
+    /// Activation dtype spelling (`"bfloat16"`, `"float16"`, …), from
+    /// `torch_dtype` or, when absent, the newer `dtype`; sizes the KV-cache
+    /// element via [`torch_dtype_bytes`].
     pub torch_dtype: Option<String>,
     /// Sliding-window span in tokens when the model uses windowed attention.
     /// `null` / absent ⇒ full attention.
@@ -416,11 +417,21 @@ pub struct ModelConfig {
     /// `sliding_window` value but disable it with `false`.
     pub use_sliding_window: Option<bool>,
     /// `MLA` latent-KV rank (`DeepSeek`). Presence marks multi-head latent
-    /// attention, where the naive KV formula does not apply.
+    /// attention, where the per-head KV formula does not apply.
     pub kv_lora_rank: Option<u32>,
-    /// `MLA` decoupled-`RoPE` key dimension (`DeepSeek`); part of the latent-KV
-    /// size used by the documented `MLA` estimate.
+    /// `MLA` decoupled-`RoPE` key dimension (`DeepSeek`), cached beside the
+    /// latent of `kv_lora_rank` values.
     pub qk_rope_head_dim: Option<u32>,
+    /// Key dimension of the sparse-attention indexer (`DeepSeek`-V3.2, GLM-5),
+    /// which caches one key per token beside the `MLA` latent.
+    pub index_head_dim: Option<u32>,
+    /// Per-layer indexer mode (GLM-5.2): `"full"` runs and caches its own
+    /// indexer, `"shared"` reuses an earlier layer's selection. What an absent
+    /// list means depends on the model type and on `index_topk_freq`.
+    pub indexer_types: Option<Vec<String>>,
+    /// Period of the layers that run their own indexer, in configs that state
+    /// it instead of, or beside, `indexer_types`.
+    pub index_topk_freq: Option<u32>,
     /// Per-layer kind tags for hybrid models (`"attention"` / `"mamba"` /
     /// `"linear_attention"` / …). Primary hybrid-layout signal (Granite-4).
     pub layer_types: Option<Vec<String>>,
@@ -2950,6 +2961,11 @@ struct RawModelConfig {
     hidden_size: Option<u32>,
     #[serde(default)]
     torch_dtype: Option<String>,
+    /// Newer spelling of `torch_dtype`. Not an alias: some configs carry both,
+    /// which serde would reject as a duplicate field. A `Value`, so that an
+    /// unexpected shape does not fail the whole config.
+    #[serde(default)]
+    dtype: Option<serde_json::Value>,
     #[serde(default)]
     sliding_window: Option<u32>,
     #[serde(default)]
@@ -2960,6 +2976,12 @@ struct RawModelConfig {
     kv_lora_rank: Option<u32>,
     #[serde(default)]
     qk_rope_head_dim: Option<u32>,
+    #[serde(default)]
+    index_head_dim: Option<u32>,
+    #[serde(default)]
+    indexer_types: Option<Vec<String>>,
+    #[serde(default)]
+    index_topk_freq: Option<u32>,
     #[serde(default)]
     layer_types: Option<Vec<String>>,
     #[serde(default)]
@@ -3007,12 +3029,21 @@ fn model_config_from_raw(raw: RawModelConfig) -> ModelConfig {
         num_key_value_heads: raw.num_key_value_heads,
         head_dim: raw.head_dim,
         hidden_size: raw.hidden_size,
-        torch_dtype: raw.torch_dtype,
+        torch_dtype: raw.torch_dtype.or_else(|| {
+            raw.dtype
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                // BORROW: explicit .to_owned() for the owned field
+                .map(str::to_owned)
+        }),
         sliding_window: raw.sliding_window,
         sliding_window_pattern: raw.sliding_window_pattern,
         use_sliding_window: raw.use_sliding_window,
         kv_lora_rank: raw.kv_lora_rank,
         qk_rope_head_dim: raw.qk_rope_head_dim,
+        index_head_dim: raw.index_head_dim,
+        indexer_types: raw.indexer_types,
+        index_topk_freq: raw.index_topk_freq,
         layer_types: raw.layer_types,
         hybrid_override_pattern: raw.hybrid_override_pattern,
         attn_layer_indices: raw.attn_layer_indices,
@@ -3141,6 +3172,7 @@ mod tests {
 
     use super::collect_matching_names_sizes;
     use super::is_supported_tensor_file;
+    use super::parse_model_config_json;
     use super::resolve_cached_path;
     use crate::config::FetchConfig;
     use crate::error::FetchError;
@@ -3577,6 +3609,59 @@ mod tests {
         // The extension must be the FINAL path segment suffix, not a
         // substring elsewhere in the name.
         assert!(!is_supported_tensor_file("model.safetensors.bak"));
+    }
+
+    #[test]
+    fn model_config_reads_mla_dims_under_text_config() {
+        // Kimi-K2.5's shape: a multimodal top level without attention dims.
+        let config = parse_model_config_json(
+            r#"{"model_type": "kimi_k25", "text_config": {"model_type": "kimi_k2",
+                "num_hidden_layers": 61, "num_attention_heads": 64,
+                "kv_lora_rank": 512, "qk_rope_head_dim": 64}}"#,
+            "org/model",
+        )
+        .unwrap();
+        assert_eq!(config.model_type.as_deref(), Some("kimi_k2"));
+        assert_eq!(config.kv_lora_rank, Some(512));
+        assert_eq!(config.qk_rope_head_dim, Some(64));
+        assert_eq!(config.index_head_dim, None);
+    }
+
+    #[test]
+    fn model_config_reads_either_dtype_spelling() {
+        let dtype = |json: &str| {
+            parse_model_config_json(json, "org/model")
+                .unwrap()
+                .torch_dtype
+        };
+        // Sarvam-105B states only the newer spelling.
+        assert_eq!(
+            dtype(r#"{"num_hidden_layers": 1, "dtype": "float32"}"#).as_deref(),
+            Some("float32")
+        );
+        // Both present (Hy4-preview): `torch_dtype` wins, and nothing fails.
+        assert_eq!(
+            dtype(r#"{"num_hidden_layers": 1, "dtype": "float32", "torch_dtype": "float16"}"#)
+                .as_deref(),
+            Some("float16")
+        );
+        assert_eq!(dtype(r#"{"num_hidden_layers": 1, "dtype": {}}"#), None);
+    }
+
+    #[test]
+    fn model_config_reads_indexer_fields() {
+        let config = parse_model_config_json(
+            r#"{"model_type": "glm_moe_dsa", "num_hidden_layers": 2, "index_topk_freq": 4,
+                "index_head_dim": 128, "indexer_types": ["full", "shared"]}"#,
+            "org/model",
+        )
+        .unwrap();
+        assert_eq!(config.index_head_dim, Some(128));
+        assert_eq!(config.index_topk_freq, Some(4));
+        assert_eq!(
+            config.indexer_types,
+            Some(vec!["full".to_owned(), "shared".to_owned()])
+        );
     }
 
     // ---------- `_with_config` twins (v0.12.3) ----------

@@ -1461,6 +1461,120 @@ Left as it is: a file listed at one size and cached at another is not reported a
 **Status: shipped** as v0.14.5 on 2027-01-01 (tag `v0.14.5`, published through Trusted Publishing), from [#45](https://github.com/mi-for-the-rust-of-us/hf-fetch-model/pull/45): the three items that need no probe. The suite passed on macOS too (an M5 Pro, 1,043 tests). Checking by Xet hash and finding blobs by etag still wait for a public Xet V2 repo.
 ---
 
+### v0.14.6 — The KV cache of MLA models
+
+**Theme.** `--check-gpu --context N` sizes the KV cache of every attention layout hf-fm knows but one. For multi-head latent attention (MLA: DeepSeek, Kimi K2, GLM-5) it prints `skipped` and judges the weights alone. `loadmaster`, `sift` and `xpeek` size it, which makes this hf-fm's clearest gap in the [ecosystem survey](../rust-ecosystem-comparison.md).
+
+**The formula.** An MLA layer caches one compressed vector per token instead of a key and a value per head:
+
+`layers × (kv_lora_rank + qk_rope_head_dim) × context × element size`
+
+Models with DeepSeek's sparse attention also cache a key of `index_head_dim` values for the indexer that selects tokens, on each layer that has an indexer of its own. For DeepSeek-V3 at 32,768 tokens in 16-bit, the formula gives 61 × 576 × 32,768 × 2 = 2.30 GB.
+
+#### Probe, before any code
+
+Run on 2027-01-01 with `transformers` 5.27.1: a tiny random model of each architecture that declares `kv_lora_rank`, one forward pass, and every tensor in its cache counted.
+
+| Model type | Cache measured |
+|---|---|
+| `deepseek_v2`, `deepseek_v3`, `glm4_moe_lite`, `axk1`, `mistral4`, `sarvam_mla`, `youtu` | the formula |
+| `deepseek_v32`, `glm_moe_dsa`, `axk2`, `hy_v4` | the formula, plus the indexer key |
+| `glm_moe_dsa` and `hy_v4` with `shared` entries in `indexer_types` | the indexer key on the `full` layers only: 21 of 78 in GLM-5.2 |
+| `minicpm3` | the formula, but `llama.cpp` gives it a full KV cache |
+| `mistral_large4_text` | less than the formula: some layers drop the `qk_rope_head_dim` part |
+| `dots3_note_text` | more than the formula: some layers use a sliding window instead |
+| `bailing_hybrid`, `kimi_linear`, `glm5_next_text`, `longcat_flash`, `hy_v4_vl_text` | not measured: the tiny model did not run. The first three mix in linear attention. |
+
+**What it changed.** The plan was to apply the formula to every config with the two dimensions, except two models known to differ. That would have been wrong without a word for Ling-3.0 (`bailing_hybrid`), a hybrid that says so only through `layer_group_size`, a field of its own that hf-fm does not read. So hf-fm budgets the model types it has a reason to trust, and says why it skips the others.
+
+**Which engines cache this.**
+
+- `llama.cpp` (read at `7f5d680`) caches the same vector, with no separate value, and an indexer key on the same layers. A GGUF converted before it knew about MLA gets a full cache.
+- vLLM sizes MLA as a single key head of `kv_lora_rank + qk_rope_head_dim`, unless `VLLM_MLA_DISABLE` is set.
+- `transformers` has cached the vector only since 5.15, or 5.18 for the models with an indexer. Version 5.1.0 was measured caching every head in full, which for DeepSeek-V3 is 71 times more.
+
+#### Plan
+
+Run with the `plan-in-a-pr` skill: this section is the first commit of [#46](https://github.com/mi-for-the-rust-of-us/hf-fetch-model/pull/46), from the `plan/v0.14.6` branch.
+
+- **A new result, `KvCachePath::Mla`** (JSON `"path": "mla"`), with the vector's length, the indexer's length and the number of layers that have one.
+- **A list of model types:** the eleven measured above to follow the formula, and `kimi_k2`, which engines run with DeepSeek-V3's code.
+- **`MlaSkipped` stays, with a reason:** a model type not on the list, a missing dimension, or a layer layout the formula does not describe.
+- **`ModelConfig` reads `index_head_dim` and `indexer_types`.** It is `#[non_exhaustive]`, so no caller breaks. `diff-config` compares them too.
+- **The output names the method,** and the documentation says which engines it holds for.
+
+| # | Commit |
+|---|---|
+| 1 | `docs(roadmap): plan v0.14.6` |
+| 2 | `feat(check-gpu): budget the KV cache of MLA models` |
+| 3 | `docs: v0.14.6` |
+| 4 | Consistency pass by a fresh subagent, with the `llama.cpp` and `transformers` sources as the reference |
+| 5 | `chore(release): bump version to v0.14.6` |
+
+**Verification.**
+
+- DeepSeek-V2-Lite, DeepSeek-V3, DeepSeek-V3.2, Kimi-K2.5 (whose dimensions are under `text_config`) and GLM-5.2, each against a figure worked out by hand.
+- Every skipped case gives its reason; GQA, sliding-window and hybrid results do not change.
+- `inspect --check-gpu --context 32768` on DeepSeek-V2-Lite, which reads headers only.
+- On macOS, run by the maintainer after the merge and before the tag: the test suite, and `--check-gpu` on a real Apple GPU.
+
+**Verdicts can change.** A model said to fit on its weights alone may now be said not to. That is the purpose, and the changelog says so.
+
+**Out of scope:** the extra prediction layers (`num_nextn_predict_layers`), which engines cache only for speculative decoding; hybrid models that use MLA on some layers, and Mistral Large 4 (both in v0.14.7); quantized KV caches; and GGUF-only repos, which have no `config.json` to read.
+
+#### As implemented
+
+The plan held, with `index_topk_freq` read as well. **The review** (commit 4, by a fresh subagent with the sources as the reference and about 2,080 published configs) found the formula right for every official repo it checked, and these to fix:
+
+1. **A cache counted too small, without a word,** for re-quantized repos whose `model_type` has no indexer but whose config does: a pruned DeepSeek-V3.2 and GLM-5.1 and 5.2 quants, published as `deepseek_v3` or `deepseek_v2`. Engines disagree on them, so they are skipped with that reason.
+2. **The `transformers` version was wrong for the models with an indexer:** 5.18, not 5.15.
+3. **An absent `indexer_types` does not always mean every layer.** Hy4 defaults to a period, and a config can state one. Both are skipped.
+4. **`dtype`, the newer name of `torch_dtype`, was not read.** Older than this release; Sarvam-105B was sized at half its stated precision.
+5. **No test held the list of model types.** One does now.
+
+Left as it is: a config that gives its indexer layout only as `index_topk_pattern` is counted as if every layer had one, which overestimates.
+
+---
+
+### v0.14.7 — The KV cache, read from the weights
+
+**Theme.** v0.14.6 sizes the cache of the MLA models on a checked list and skips the others. A skip is honest, but it does not help someone choosing a GPU. v0.14.7 reads what each layer caches from the weights' shapes, which `inspect` already has from the file headers. Planned for 2027-01-02.
+
+**The idea.** A layer that caches a compressed vector has a matrix that produces it, and the output size of that matrix is the number of values cached per token. A layer without the matrix has no such cache of its own. No rule per model is needed, and the config's `model_type` does not matter.
+
+**First look,** on 2027-01-01, from headers only, at the shapes of `kv_a_proj_with_mqa` and `indexer.wk`. Layers past `num_hidden_layers` are the extra prediction layer, and are not counted.
+
+| Model | Vector | Indexer | Agrees with |
+|---|---|---|---|
+| DeepSeek-V2-Lite | 576 on 27 layers of 27 | none | v0.14.6 |
+| GLM-5.2 | 576 on 78 of 78 | 128 on 21 | v0.14.6 |
+| Ling-3.0-tiny | 576 on 6 of 24 | none | its `layer_group_size` |
+| Kimi-Linear | 576 on 7 of 27 | none | its `linear_attn_config.full_attn_layers` |
+| GLM-5.3-Flash | 512 on 11 of 45 | 128 on the same 11 | its `layer_types`; its `indexer_types` says all 45 |
+| `cerebras/DeepSeek-V3.2-REAP-345B-A37B`, published as `deepseek_v3` | 576 on 61 of 61 | 128 on 61 | its architecture, not its `model_type` |
+
+Mistral Large 4 was not read: it has no `model.safetensors.index.json`. Its source says that a layer reusing another's cache has no such matrix, and that one without rotary encoding has a narrower one.
+
+**Three levels of answer,** instead of a figure or a skip:
+
+1. **Checked:** the model type is on the list. The figure, as in v0.14.6.
+2. **Read from the weights, not checked:** the figure, marked as an estimate in the text and in `--json`.
+3. **Neither possible:** skipped, with the reason.
+
+**The probe becomes a script,** run by the maintainer before a release: a tiny random model of each architecture `transformers` knows, its cache counted at two context lengths, which separates what grows from what does not. Its results are compared with hf-fm's figures, for MLA and for every other layout hf-fm sizes. hf-fm itself never runs Python or a repo's code.
+
+**To settle before any code:**
+
+- The names of these weights across architectures, and in GGUF files.
+- Quantized files, where a weight's shape can be packed. A shape that cannot be trusted gives no estimate.
+- What GLM-5.3-Flash's indexer caches: it groups its keys (`index_kpool` 4), so 128 values per token is not established.
+- Where `llama.cpp` and vLLM differ from the estimate. MiniCPM3 is the known case: `llama.cpp` and `transformers` cache it differently.
+- The fixed state of linear-attention layers, which does not grow with context: on its own line, as for the Mamba hybrids, computed or `excluded`.
+
+**What headers cannot tell:** a sliding window still comes from the config.
+
+---
+
 ### v0.15.0 — Multi-GPU + multi-context `--check-gpu` matrix
 
 Renumbered from v0.14.0 on 2026-12-05, when v0.14.0 took `cache move --relink`. Moved to the [multi-GPU roadmap](multi-gpu-roadmap.md) on 2026-10-31: its theme is GPU reach, not cache management, and it waits on hardware (a second GPU) rather than on anything in the v0.12.x line. `--check-gpu all`, `--check-gpu --context-sweep`, `--check-gpu --processes` and the gated-repo estimated verdict are all there, with the reference analysis for the RTX 5050 in the PCIEX2 slot.

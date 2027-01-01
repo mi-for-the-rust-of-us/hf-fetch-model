@@ -18,7 +18,7 @@
 > - **`xpeek`** 0.3 adds MLA-aware KV sizes, a GPU-size hint and quantization-aware value diffs; **`sift`** 0.10 lists the HF cache;
 > - `hf-hub`'s `main` gained cache deletion; 1.0.0 is still the published release.
 >
-> As a result, three of December's claims are narrower: cache deduplication (now: the *Windows* copies), quantized siblings across repos, and remote inspection. None of the gaps in hf-fm that December listed (MLA, multi-GPU) has closed. A section on [transport security](#transport-security-and-the-nsa-advisory) is new.
+> As a result, three of December's claims are narrower: cache deduplication (now: the *Windows* copies), quantized siblings across repos, and remote inspection. Of the gaps in hf-fm that December listed, MLA has closed (v0.14.6) and multi-GPU has not. A section on [transport security](#transport-security-and-the-nsa-advisory) is new.
 >
 > *December revision (v0.12.2 to v0.13.1), in brief:* `xpeek` and `loadmaster` appeared, ending hf-fm's claims on remote `diff` and on an architecture-aware KV model; the DiskLayout axis was added for `cache dedupe` and `cache move`.
 >
@@ -438,7 +438,7 @@ The list keeps shrinking, which is what a healthy ecosystem looks like. Nothing 
 **No longer unique (since December):**
 
 - **`diff` between two Hub repos without downloading them.** `xpeek` does it, across formats and now between a model and its quantized GGUF, with error measures. hf-fm's `diff` still adds dtype histograms, `--collapse` pattern tables and `diff-config`.
-- **An architecture-aware KV model with MoE offload.** `loadmaster` models KV for GQA, sliding window, hybrid and **MLA**, and plans `--n-cpu-moe` offload with a ready launch command. `sift` and `xpeek` size MLA as well: of the four Rust tools that compute KV from real headers, hf-fm is now the only one that skips it.
+- **An architecture-aware KV model with MoE offload.** `loadmaster` models KV for GQA, sliding window, hybrid and **MLA**, and plans `--n-cpu-moe` offload with a ready launch command. `sift` and `xpeek` size MLA as well, and so does hf-fm since v0.14.6, for the model types whose cache it has checked.
 
 Library + CLI parity is not unique either: `modelhub`, `llmfit` (`llmfit-core`), `loadmaster` (its workspace crates), `pirateface-rs` and `hf-hub` (with its unpublished `hfrs`) all pair the two. hf-fm's distinction is that the same inspect, cache and fit functions its CLI uses are public API, `cache::plan_move` and `cache::plan_dedupe` included.
 
@@ -459,7 +459,7 @@ In June the question was whether hf-fm's `--check-gpu` had peers. In October the
 |---|---|---|---|---|---|---|
 | Status | shipped v0.10.1; KV v0.10.4; `quants --fits` v0.12.1 | pre-release, 0.3.0 (2026-11); 0.4.0 on `main` | shipped, 0.10.1 | shipped, very active | shipped | shipped |
 | Weights from | **exact tensor byte lengths in the file headers**, remote or cached, all four formats | **real GGUF / safetensors headers**; other quants of a repo scaled by file size | **real GGUF headers over Range**; safetensors `data_offsets` | params × bits-per-param, from a catalog | `config.json` dimensions per quant level | `config.json` param estimate, always at Q4 |
-| KV-cache | ✓ at `--context N`: GQA, sliding window, hybrid Mamba/attention; MLA detected and skipped | ✓ GQA, sliding window, **MLA**, hybrid; f16 → q8_0 → q4_0 | ✓ at `--ctx`, layer by layer, **MLA** included | ✓ at a chosen context and KV quant; hybrid-aware | ✓ reports the largest context that fits | ✓ plain GQA, f16 |
+| KV-cache | ✓ at `--context N`: GQA, sliding window, hybrid Mamba/attention, and **MLA** since v0.14.6 (checked model types; others skipped with a reason) | ✓ GQA, sliding window, **MLA**, hybrid; f16 → q8_0 → q4_0 | ✓ at `--ctx`, layer by layer, **MLA** included | ✓ at a chosen context and KV quant; hybrid-aware | ✓ reports the largest context that fits | ✓ plain GQA, f16 |
 | Quantization / offload | exact footprints; `quants --fits` plans across sibling repos with an `--n-cpu-moe` offload plan | per-quant table; `--n-cpu-moe` and layer offload; best fit marked | per-quant table, measured bits-per-weight, ranked on quality | picks best quant Q8_0 → Q2_K | Fits / Hybrid / TooLarge per level; `--quant auto` applies it | label only |
 | Memory it fits against | live VRAM via `hypomnesis` (NVML / DXGI / `nvidia-smi` / Metal), one device per run | NVML or Apple unified memory; `--pretend` catalog; split across GPUs; several models at once on `main` | **host memory**; VRAM reported but not used | multi-vendor, sums GPUs, cluster nodes | its runtime's device mapping, multi-GPU | `nvidia-smi memory.total` (nameplate, first GPU) |
 | Shape | flags on `inspect` and `quants` | standalone CLI + library crates; emits the launch command | standalone CLI with an ETag-validated header cache | TUI + CLI + library | subcommand of an inference engine | gate inside an inference pipeline |
@@ -472,12 +472,12 @@ In June the question was whether hf-fm's `--check-gpu` had peers. In October the
   - sizing a `diffusers` pipeline, one precision per component (in Rust; Python's `hf-mem` does too);
   - among released tools, planning across a base model's *sibling repos*.
 - **What the others have that hf-fm lacks:**
-  - `loadmaster`: MLA KV, a multi-GPU split, speed estimates, the launch command, `--pretend` hardware, and a published validation against llama.cpp;
-  - `sift`: MLA KV, throughput estimates, measured bits-per-weight, quality-first ranking;
+  - `loadmaster`: a multi-GPU split, speed estimates, the launch command, `--pretend` hardware, and a published validation against llama.cpp;
+  - `sift`: throughput estimates, measured bits-per-weight, quality-first ranking;
   - `llmfit`: breadth (multi-vendor, multi-GPU, clusters, a model catalog) and by far the largest user base;
   - `mistral.rs`: the verdict wired straight into the engine that runs the model;
   - Python's `hf-mem` 1.x: GPU counts, tensor-parallel replication and the longest context that fits.
-- hf-fm's multi-GPU sweep is planned for v0.15.0. MLA remains unbudgeted, and is now its clearest gap against its peers.
+- hf-fm's multi-GPU sweep is planned for v0.15.0, and is now its clearest gap against its peers.
 
 ---
 
@@ -492,7 +492,7 @@ The `hf-hub` reverse-dependency graph (~619 crates, mostly libraries) still show
 
 None is a library-and-CLI superset, and hf-fm is one capable tool among several on inspection, diff and fit.
 
-What hf-fm alone does is mostly about the cache on disk, and less of it than in December: relocation, the Windows copies, links that lead nowhere, and a whole-cache accounting that explains its own gaps. The ecosystem's own clients still leave second copies on Windows, so the need is real; it may also shrink once `hf-hub`'s `main` is released, since that copies less. Where hf-fm is behind is as clear: MLA, several GPUs, tensor values, a pickle verdict. What it offers as a whole is an HF repo's lifecycle, from "should I download it, and which files?" to "where do its bytes live?", for four formats, in one CLI and one library. Someone who needs only one of those steps may be better served by a tool named above.
+What hf-fm alone does is mostly about the cache on disk, and less of it than in December: relocation, the Windows copies, links that lead nowhere, and a whole-cache accounting that explains its own gaps. The ecosystem's own clients still leave second copies on Windows, so the need is real; it may also shrink once `hf-hub`'s `main` is released, since that copies less. Where hf-fm is behind is as clear: several GPUs, tensor values, a pickle verdict. What it offers as a whole is an HF repo's lifecycle, from "should I download it, and which files?" to "where do its bytes live?", for four formats, in one CLI and one library. Someone who needs only one of those steps may be better served by a tool named above.
 
 ---
 

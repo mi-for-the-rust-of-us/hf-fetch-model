@@ -136,7 +136,7 @@
 //! [`ModelConfig`] plus [`fetch_model_config`] /
 //! [`inspect::fetch_model_config_cached`] (cache-first or cache-only) and the
 //! [`inspect::torch_dtype_bytes`] helper. The KV math itself — `GQA`,
-//! sliding-window, `MLA`-skip, and hybrid Mamba/attention layer counting —
+//! sliding-window, `MLA`, and hybrid Mamba/attention layer counting —
 //! and the verdict rendering stay binary-only; depend on `hypomnesis`
 //! directly for the raw device-info numbers.
 //!

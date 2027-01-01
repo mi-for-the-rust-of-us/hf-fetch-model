@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.6] — The KV cache of MLA models
+
+### Added
+
+- **`ModelConfig` reads `index_head_dim`, `indexer_types` and `index_topk_freq`**, the sparse-attention fields of DeepSeek-V3.2 and GLM-5. `diff-config` compares them.
+
+### Changed
+
+- **`inspect --check-gpu --context N` sizes the KV cache of MLA models** instead of skipping it: DeepSeek-V2, V3, R1 and V3.2, Kimi K2 and K2.5, GLM-4.7-Flash, GLM-5 to 5.2, Mistral Small 4, Hy4, A.X-K1 and K2, Sarvam-105B and Youtu-LLM. The verdict now counts that cache, so a model said to fit on its weights alone may be said not to. The figure is what `llama.cpp`, vLLM and recent `transformers` releases cache, where they support the model (`transformers` since 5.15, or 5.18 for DeepSeek-V3.2, GLM-5, Hy4 and A.X-K2); an engine that expands the cache to full heads needs far more. Other MLA models are still skipped, and the line says why. In `--json`: `"path": "mla"` with `latent_dim`, `indexer_dim` and `indexer_layers`, and a `reason` beside `"mla_skipped"`.
+
+### Fixed
+
+- **The KV cache is sized at the config's `dtype` when it has no `torch_dtype`,** the older spelling and the only one hf-fm read. A model that states `"dtype": "float32"`, such as Sarvam-105B, was sized at 2 bytes per value instead of 4. `ModelConfig::torch_dtype` and `diff-config` follow.
+
 ## [0.14.5] — No false corruption reports
 
 ### Added
