@@ -1819,7 +1819,7 @@ fn preset_builder(preset: Option<&Preset>) -> FetchConfigBuilder {
     }
 }
 
-/// Names, on stderr, the `.safetensors` files a download leaves out, and how
+/// Names, on stderr, the `.safetensors` files the preset leaves out, and how
 /// to get them all.
 fn print_plan_notes(detailed: &DetailedPlan) {
     print_left_out(
@@ -1829,7 +1829,7 @@ fn print_plan_notes(detailed: &DetailedPlan) {
         &detailed.variant_missing,
     );
     if !detailed.left_out.is_empty() {
-        eprintln!("Hint: add --filter \"*.safetensors\" to download every file");
+        eprintln!("Hint: add --filter \"*.safetensors\" to include every file");
     }
 }
 
@@ -13076,6 +13076,58 @@ fn print_multi_file_summary(
     }
 }
 
+/// The download `status` compares the cache with: the `--preset` given, or
+/// the one the sidecar recorded; `None` when there is neither.
+///
+/// The sidecar's `--variant`, `--filter` and `--exclude` belong to the
+/// download that wrote it, so they count only when its preset is the one used.
+///
+/// # Errors
+///
+/// Returns [`FetchError::Io`] or [`FetchError::InvalidArgument`] if the
+/// sidecar cannot be read or parsed.
+/// Returns [`FetchError::InvalidPattern`] if a recorded pattern is invalid.
+fn status_config(
+    repo_dir: &Path,
+    revision: Option<&str>,
+    token: Option<&str>,
+    preset: Option<&Preset>,
+) -> Result<Option<FetchConfig>, FetchError> {
+    let sidecar = cache::read_snapshot(repo_dir)?;
+    let recorded = sidecar
+        .as_ref()
+        // BORROW: explicit .as_deref() for Option<String> → Option<&str>
+        .and_then(|s| s.preset.as_deref());
+    let Some(name) = preset.map(preset_name).or(recorded) else {
+        return Ok(None);
+    };
+    // A preset this version does not know says nothing about the files.
+    let Ok(known) = <Preset as clap::ValueEnum>::from_str(name, false) else {
+        return Ok(None);
+    };
+    let mut builder = preset_builder(Some(&known));
+    if recorded == Some(name)
+        && let Some(sidecar) = &sidecar
+    {
+        for pattern in &sidecar.filter {
+            builder = builder.filter(pattern);
+        }
+        for pattern in &sidecar.exclude {
+            builder = builder.exclude(pattern);
+        }
+        if let Some(variant) = cache::read_snapshot_variant(repo_dir)? {
+            builder = builder.variant(&variant);
+        }
+    }
+    if let Some(revision) = revision {
+        builder = builder.revision(revision);
+    }
+    if let Some(token) = token {
+        builder = builder.token(token);
+    }
+    builder.build().map(Some)
+}
+
 #[allow(clippy::too_many_lines)]
 fn run_status(
     repo_id: &str,
@@ -13092,7 +13144,6 @@ fn run_status(
         source: e,
     })?;
 
-    // Resolve the effective preset: CLI override → sidecar → none.
     // The sidecar lookup needs the repo cache dir; reuse the same helper
     // `cache::repo_status` uses internally so paths stay in lockstep.
     let cache_root = cache::hf_cache_dir()?;
@@ -13102,22 +13153,16 @@ fn run_status(
     if cache::relocated_target_missing(&repo_dir) {
         return Err(unreadable_repo_error(repo_id, &repo_dir));
     }
-    let sidecar = cache::read_snapshot(&repo_dir)?;
-    let effective_preset_name: Option<String> = match preset {
-        Some(p) => Some(preset_name(p).to_owned()), // BORROW: explicit .to_owned()
-        None => sidecar.and_then(|s| s.preset),
+    let status = match status_config(&repo_dir, revision, token.as_deref(), preset)? {
+        Some(config) => rt.block_on(cache::repo_status_with_config(repo_id, &config))?,
+        // BORROW: explicit .as_deref() for Option<String> → Option<&str>
+        None => rt.block_on(cache::repo_status(
+            repo_id,
+            token.as_deref(),
+            revision,
+            None,
+        ))?,
     };
-    let preset_glob_list: Option<&'static [&'static str]> = effective_preset_name
-        .as_deref() // BORROW: explicit .as_deref() for Option<String> → Option<&str>
-        .and_then(hf_fetch_model::config::preset_globs);
-
-    // BORROW: explicit .as_deref() for Option<String> → Option<&str>
-    let status = rt.block_on(cache::repo_status(
-        repo_id,
-        token.as_deref(),
-        revision,
-        preset_glob_list,
-    ))?;
 
     if json {
         return print_status_json(&status, revision.unwrap_or("main"));
@@ -13429,30 +13474,14 @@ fn run_list_files(
     }
 
     // Build glob filters from preset + explicit patterns.
-    let mut include_patterns: Vec<String> = match preset {
-        Some(&Preset::Safetensors) => vec![
-            "*.safetensors".to_owned(),
-            "*.json".to_owned(),
-            "*.txt".to_owned(),
-        ],
-        Some(&Preset::Gguf) => vec!["*.gguf".to_owned(), "*.json".to_owned(), "*.txt".to_owned()],
-        Some(&Preset::Npz) => vec![
-            "*.npz".to_owned(),
-            "*.npy".to_owned(),
-            "config.yaml".to_owned(),
-            "*.json".to_owned(),
-            "*.txt".to_owned(),
-        ],
-        Some(&Preset::Pth) => vec![
-            "pytorch_model*.bin".to_owned(),
-            "*.json".to_owned(),
-            "*.txt".to_owned(),
-        ],
-        Some(&Preset::ConfigOnly) => {
-            vec!["*.json".to_owned(), "*.txt".to_owned(), "*.md".to_owned()]
-        }
-        None => Vec::new(),
-    };
+    let mut include_patterns: Vec<String> = preset
+        .map(preset_name)
+        .and_then(hf_fetch_model::config::preset_globs)
+        .unwrap_or_default()
+        .iter()
+        // BORROW: explicit .to_owned() for &str → owned String
+        .map(|glob| (*glob).to_owned())
+        .collect();
     for p in filter_patterns {
         // BORROW: explicit .clone() for owned String
         include_patterns.push(p.clone());
@@ -13478,12 +13507,38 @@ fn run_list_files(
         &client,
     ))?;
 
+    // List what the preset downloads, so ask the plan what it leaves out.
+    let left_out = if matches!(preset, Some(Preset::Safetensors)) {
+        let mut builder = preset_builder(preset);
+        for pattern in filter_patterns {
+            builder = builder.filter(pattern);
+        }
+        for pattern in exclude_patterns {
+            builder = builder.exclude(pattern);
+        }
+        if let Some(revision) = revision {
+            builder = builder.revision(revision);
+        }
+        if let Some(token) = token {
+            builder = builder.token(token);
+        }
+        let detailed = rt.block_on(hf_fetch_model::download_plan_detailed(
+            repo_id,
+            &builder.build()?,
+        ))?;
+        print_plan_notes(&detailed);
+        detailed.left_out
+    } else {
+        Vec::new()
+    };
+
     // Apply glob filters.
     let filtered: Vec<_> = files
         .into_iter()
         .filter(|f| {
             // BORROW: explicit .as_str() instead of Deref coercion
             file_matches(f.filename.as_str(), include.as_ref(), exclude.as_ref())
+                && !left_out.iter().any(|out| out.filename == f.filename)
         })
         .collect();
 
@@ -16883,5 +16938,42 @@ More content.
             left_out_note(None, "not named by the shard index", &files).as_deref(),
             Some("Left out 2 files not named by the shard index: a.safetensors, b.safetensors")
         );
+    }
+
+    #[test]
+    fn status_compares_with_the_download_the_sidecar_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = |preset| status_config(dir.path(), Some("v1"), None, preset).unwrap();
+        assert!(config(None).is_none(), "no preset anywhere");
+        assert!(config(Some(&Preset::Gguf)).is_some());
+
+        let snapshot = |preset: &str| cache::Snapshot {
+            version: cache::SNAPSHOT_VERSION,
+            revision: "main".to_owned(),
+            preset: Some(preset.to_owned()),
+            filter: vec!["*.md".to_owned()],
+            exclude: Vec::new(),
+        };
+        cache::write_snapshot_with_variant(dir.path(), &snapshot("safetensors"), Some("fp16"))
+            .unwrap();
+        for preset in [None, Some(&Preset::Safetensors)] {
+            let config = config(preset).unwrap();
+            assert_eq!(config.variant(), Some("fp16"));
+            assert_eq!(config.revision(), Some("v1"));
+        }
+        let other = config(Some(&Preset::Gguf)).unwrap();
+        assert_eq!(other.variant(), None, "recorded for another preset");
+
+        cache::write_snapshot(dir.path(), &snapshot("from-the-future")).unwrap();
+        assert!(config(None).is_none(), "an unknown preset says nothing");
+    }
+
+    #[test]
+    fn preset_names_read_back_as_the_same_preset() {
+        for preset in <Preset as clap::ValueEnum>::value_variants() {
+            let name = preset_name(preset);
+            let back = <Preset as clap::ValueEnum>::from_str(name, false).unwrap();
+            assert_eq!(preset_name(&back), name);
+        }
     }
 }

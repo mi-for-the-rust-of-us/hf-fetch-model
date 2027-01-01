@@ -65,11 +65,11 @@ pub struct Snapshot {
     /// The `--preset` value used at download time, if any. One of
     /// `"safetensors"`, `"gguf"`, `"npz"`, `"pth"`, `"config-only"`.
     pub preset: Option<String>,
-    /// `--filter` glob patterns used at download time. Reserved for a later
-    /// patch that adds `status --filter`; not yet consumed by `status`.
+    /// `--filter` glob patterns used at download time. Since v0.14.4,
+    /// `status` applies them along with the recorded preset.
     pub filter: Vec<String>,
-    /// `--exclude` glob patterns used at download time. Reserved for a later
-    /// patch that adds `status --exclude`; not yet consumed by `status`.
+    /// `--exclude` glob patterns used at download time. Since v0.14.4,
+    /// `status` applies them along with the recorded preset.
     pub exclude: Vec<String>,
 }
 
@@ -525,21 +525,11 @@ pub async fn repo_status(
 ) -> Result<RepoStatus, FetchError> {
     let revision = revision.unwrap_or("main");
     let cache_dir = hf_cache_dir()?;
-    let repo_dir = crate::cache_layout::repo_dir(&cache_dir, repo_id);
-
-    // Read commit hash from refs file if available.
-    let commit_hash = read_ref(&repo_dir, revision);
 
     // Fetch remote file list with sizes.
     let client = crate::chunked::build_client(token)?;
     let remote_files =
         crate::repo::list_repo_files_with_metadata(repo_id, token, Some(revision), &client).await?;
-
-    // Determine snapshot directory.
-    // BORROW: explicit .as_deref() for Option<String> → Option<&str>
-    let snapshot_dir = commit_hash
-        .as_deref()
-        .map(|hash| crate::cache_layout::snapshot_dir(&repo_dir, hash));
 
     // Compile preset globs once, outside the per-file loop. `compile_glob_patterns`
     // already returns `Ok(None)` for empty slices, so an empty `Some(&[])`
@@ -552,6 +542,83 @@ pub async fn repo_status(
         None
     };
 
+    Ok(status_of_listing(
+        repo_id,
+        revision,
+        &cache_dir,
+        &remote_files,
+        |name| preset_globset.as_ref().is_none_or(|gs| gs.is_match(name)),
+    ))
+}
+
+/// [`repo_status`] for what a download under `config` would fetch: an absent
+/// file that `config` filters out, or leaves out because a loader would not
+/// fetch it ([`crate::FetchConfigBuilder::follow_loader`]), is
+/// [`FileStatus::Excluded`], not [`FileStatus::Missing`].
+///
+/// The token, the revision and the cache directory come from `config` too.
+///
+/// # Errors
+///
+/// Returns [`FetchError::Http`] if a request fails.
+/// Returns [`FetchError::RepoNotFound`] if the repository does not exist.
+/// Returns [`FetchError::Io`] if the cache directory cannot be resolved, or
+/// a cached `model_index.json` cannot be read.
+/// Returns [`FetchError::InvalidArgument`] if `config` follows the loader and
+/// asks for a variant no file has.
+pub async fn repo_status_with_config(
+    repo_id: &str,
+    config: &crate::FetchConfig,
+) -> Result<RepoStatus, FetchError> {
+    let revision = config.revision().unwrap_or("main");
+    let cache_dir = config
+        .output_dir()
+        .map_or_else(hf_cache_dir, |dir| Ok(dir.to_path_buf()))?;
+    let client = crate::chunked::build_client(config.token())?;
+    let remote_files = crate::repo::list_repo_files_with_metadata(
+        repo_id,
+        config.token(),
+        Some(revision),
+        &client,
+    )
+    .await?;
+    // BORROW: explicit .clone() — the choice consumes the listing
+    let chosen = crate::plan::choose_files(repo_id, remote_files.clone(), config).await?;
+    let wanted: std::collections::HashSet<&str> = chosen
+        .files
+        .iter()
+        // BORROW: explicit .as_str() instead of Deref coercion
+        .map(|f| f.filename.as_str())
+        .collect();
+    Ok(status_of_listing(
+        repo_id,
+        revision,
+        &cache_dir,
+        &remote_files,
+        |name| wanted.contains(name),
+    ))
+}
+
+/// Compares `remote_files` with the cache under `cache_dir`. A file that is
+/// absent, and that `wanted` refuses, is [`FileStatus::Excluded`].
+fn status_of_listing(
+    repo_id: &str,
+    revision: &str,
+    cache_dir: &Path,
+    remote_files: &[crate::repo::RepoFile],
+    wanted: impl Fn(&str) -> bool,
+) -> RepoStatus {
+    let repo_dir = crate::cache_layout::repo_dir(cache_dir, repo_id);
+
+    // Read commit hash from refs file if available.
+    let commit_hash = read_ref(&repo_dir, revision);
+
+    // Determine snapshot directory.
+    // BORROW: explicit .as_deref() for Option<String> → Option<&str>
+    let snapshot_dir = commit_hash
+        .as_deref()
+        .map(|hash| crate::cache_layout::snapshot_dir(&repo_dir, hash));
+
     // The `.incomplete` temp files of `hf-hub` / `huggingface_hub`, read once
     // here rather than once per listed file: a repo can list thousands.
     let incomplete = incomplete_sizes(&crate::cache_layout::blobs_dir(&repo_dir));
@@ -559,7 +626,7 @@ pub async fn repo_status(
     // Cross-reference remote files against local state.
     let mut files: Vec<(String, FileStatus)> = Vec::with_capacity(remote_files.len());
 
-    for remote in &remote_files {
+    for remote in remote_files {
         let expected_size = remote.size.unwrap_or(0);
 
         let local_path = snapshot_dir
@@ -606,15 +673,12 @@ pub async fn repo_status(
                 local_size: part_size,
                 expected_size,
             }
-        } else if preset_globset
-            .as_ref()
-            // BORROW: explicit .as_str() — globset matches against &str
-            .is_some_and(|gs| !gs.is_match(remote.filename.as_str()))
-        {
-            // File is absent AND the active preset deliberately excludes it.
-            FileStatus::Excluded { expected_size }
-        } else {
+        // BORROW: explicit .as_str() instead of Deref coercion
+        } else if wanted(remote.filename.as_str()) {
             FileStatus::Missing { expected_size }
+        } else {
+            // Absent, and deliberately not downloaded.
+            FileStatus::Excluded { expected_size }
         };
 
         // BORROW: explicit .clone() for owned String
@@ -624,12 +688,12 @@ pub async fn repo_status(
     files.sort_by(|(a, _), (b, _)| a.cmp(b));
 
     // BORROW: explicit .to_owned() for &str → owned String field
-    Ok(RepoStatus {
+    RepoStatus {
         repo_id: repo_id.to_owned(),
         commit_hash,
         cache_path: repo_dir,
         files,
-    })
+    }
 }
 
 /// Summary of a single cached model (local-only, no API calls).
@@ -4060,5 +4124,52 @@ mod tests {
         write_snapshot(dir.path(), &snapshot).unwrap();
         assert_eq!(std::fs::read(snapshot_path(dir.path())).unwrap(), with_none);
         assert_eq!(read_snapshot_variant(dir.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn an_absent_file_is_excluded_when_the_download_did_not_want_it() {
+        let root = tempfile::tempdir().unwrap();
+        let repo_dir = crate::cache_layout::repo_dir(root.path(), "org/model");
+        std::fs::create_dir_all(repo_dir.join("refs")).unwrap();
+        std::fs::write(repo_dir.join("refs").join("main"), "c0ffee").unwrap();
+        let snapshot = crate::cache_layout::snapshot_dir(&repo_dir, "c0ffee");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        for name in ["model.safetensors", "README.md"] {
+            std::fs::write(snapshot.join(name), "1234").unwrap();
+        }
+        let listing = [
+            "README.md",
+            "config.json",
+            "model.fp16.safetensors",
+            "model.safetensors",
+        ]
+        .map(|name| crate::repo::RepoFile {
+            filename: name.to_owned(),
+            size: Some(4),
+            sha256: None,
+        });
+        let wanted = |name: &str| matches!(name, "config.json" | "model.safetensors");
+        let result = status_of_listing("org/model", "main", root.path(), &listing, wanted);
+        let by_name: Vec<(&str, &FileStatus)> = result
+            .files
+            .iter()
+            .map(|(name, state)| (name.as_str(), state))
+            .collect();
+        assert!(
+            matches!(
+                by_name.as_slice(),
+                [
+                    // Not wanted, but there: the user has it.
+                    ("README.md", FileStatus::Complete { local_size: 4 }),
+                    ("config.json", FileStatus::Missing { expected_size: 4 }),
+                    (
+                        "model.fp16.safetensors",
+                        FileStatus::Excluded { expected_size: 4 }
+                    ),
+                    ("model.safetensors", FileStatus::Complete { local_size: 4 }),
+                ]
+            ),
+            "{by_name:?}"
+        );
     }
 }

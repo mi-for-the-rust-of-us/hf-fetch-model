@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DownloadPlan`, the files left out with the reason for each, the folders
   without the variant asked for, and why a `model_index.json` could not be
   read. `FetchConfigBuilder::follow_loader` turns the selection on or off.
+- **`cache::repo_status_with_config`** compares the cache with what a
+  download under that config would fetch.
 - **`LeftOutFile::reason` says why a file was left out** (`LeftOutReason`:
   `NotInIndex`, `Variant`, `NotInPipeline`, `SecondCopy`), and
   `RepoSafetensors::pipeline_unread` says when a `model_index.json` could
@@ -50,6 +52,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.follow_loader(false)`): a file that matches a filter of your own is
   always downloaded, and `--exclude` still wins. The other presets, and
   downloads without a preset, are unchanged.
+- **`status` judges a preset download by what it selected.** A file
+  `--preset safetensors` left out is `excluded`, not `missing`, and after
+  `--variant fp16` the plain files are the excluded ones. The `--filter` and
+  `--exclude` of the download, which the sidecar has recorded since v0.10.3,
+  now count as well. `list-files --preset safetensors` lists the same files
+  the download would fetch, and names the others on stderr.
 - **The lockfile moves the HTTP and TLS stack to its current releases:**
   `reqwest` 0.13.6, `aws-lc-rs` 1.20.0 and `aws-lc-sys` 0.48.0. The
   `ClientHello` is unchanged: `tests/tls.rs` still reads `X25519MLKEM768`
