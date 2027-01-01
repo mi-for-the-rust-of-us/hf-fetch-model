@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`ModelConfig` reads `index_head_dim` and `indexer_types`**, the sparse-attention fields of DeepSeek-V3.2 and GLM-5. `diff-config` compares them.
+
+### Changed
+
+- **`inspect --check-gpu --context N` sizes the KV cache of MLA models** instead of skipping it: DeepSeek-V2, V3, R1 and V3.2, Kimi K2 and K2.5, GLM-4.7-Flash, GLM-5 to 5.2, Mistral Small 4, Hy4, A.X-K1 and K2, Sarvam-105B and Youtu-LLM. The verdict now counts that cache, so a model said to fit on its weights alone may be said not to. The figure is what `llama.cpp`, vLLM and recent `transformers` releases (5.15 and later) cache; an engine that expands the cache to full heads needs far more. Other MLA models are still skipped, and the line says why. In `--json`: `"path": "mla"` with `latent_dim`, `indexer_dim` and `indexer_layers`, and a `reason` beside `"mla_skipped"`.
+
 ## [0.14.5] — No false corruption reports
 
 ### Added

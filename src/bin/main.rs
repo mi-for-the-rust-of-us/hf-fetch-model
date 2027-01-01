@@ -708,8 +708,9 @@ See also: hf-fm list-families, hf-fm discover")]
         /// estimates KV-cache bytes at this sequence length, then reports a
         /// real fit verdict against `weights + KV` instead of weights alone.
         /// Requires `--check-gpu`. Sliding-window models (Gemma, Mistral) are
-        /// capped at their window; multi-head latent attention (`DeepSeek`) is
-        /// skipped with a note. The KV element size tracks the model's
+        /// capped at their window; multi-head latent attention (`DeepSeek`,
+        /// Kimi K2, GLM-5) is sized by its compressed cache, or skipped with a
+        /// reason for a model type hf-fm has not checked. The KV element size tracks the model's
         /// activation dtype (`bf16` / `fp16`), independent of weight quant.
         #[arg(long, value_name = "N", requires = "check_gpu")]
         context: Option<u32>,
@@ -9726,6 +9727,16 @@ fn build_config_diff_rows(
             opt_to_string(b.qk_rope_head_dim.as_ref()),
         ),
         row(
+            "index_head_dim",
+            opt_to_string(a.index_head_dim.as_ref()),
+            opt_to_string(b.index_head_dim.as_ref()),
+        ),
+        row(
+            "indexer_types",
+            opt_vec_to_string(a.indexer_types.as_deref()),
+            opt_vec_to_string(b.indexer_types.as_deref()),
+        ),
+        row(
             "layer_types",
             opt_vec_to_string(a.layer_types.as_deref()),
             opt_vec_to_string(b.layer_types.as_deref()),
@@ -16115,7 +16126,7 @@ mod tests {
         let a = base_model_config();
         let b = base_model_config();
         let rows = build_config_diff_rows(&a, &b);
-        assert_eq!(rows.len(), 23, "one row per ModelConfig field");
+        assert_eq!(rows.len(), 25, "one row per ModelConfig field");
         assert_eq!(rows.iter().filter(|r| r.differs).count(), 0);
     }
 

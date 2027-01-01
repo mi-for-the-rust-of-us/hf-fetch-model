@@ -416,11 +416,18 @@ pub struct ModelConfig {
     /// `sliding_window` value but disable it with `false`.
     pub use_sliding_window: Option<bool>,
     /// `MLA` latent-KV rank (`DeepSeek`). Presence marks multi-head latent
-    /// attention, where the naive KV formula does not apply.
+    /// attention, where the per-head KV formula does not apply.
     pub kv_lora_rank: Option<u32>,
-    /// `MLA` decoupled-`RoPE` key dimension (`DeepSeek`); part of the latent-KV
-    /// size used by the documented `MLA` estimate.
+    /// `MLA` decoupled-`RoPE` key dimension (`DeepSeek`), cached beside the
+    /// latent of `kv_lora_rank` values.
     pub qk_rope_head_dim: Option<u32>,
+    /// Key dimension of the sparse-attention indexer (`DeepSeek`-V3.2, GLM-5),
+    /// which caches one key per token beside the `MLA` latent.
+    pub index_head_dim: Option<u32>,
+    /// Per-layer indexer mode (GLM-5.2): `"full"` runs and caches its own
+    /// indexer, `"shared"` reuses an earlier layer's selection. Absent ⇒ every
+    /// layer has its own.
+    pub indexer_types: Option<Vec<String>>,
     /// Per-layer kind tags for hybrid models (`"attention"` / `"mamba"` /
     /// `"linear_attention"` / …). Primary hybrid-layout signal (Granite-4).
     pub layer_types: Option<Vec<String>>,
@@ -2961,6 +2968,10 @@ struct RawModelConfig {
     #[serde(default)]
     qk_rope_head_dim: Option<u32>,
     #[serde(default)]
+    index_head_dim: Option<u32>,
+    #[serde(default)]
+    indexer_types: Option<Vec<String>>,
+    #[serde(default)]
     layer_types: Option<Vec<String>>,
     #[serde(default)]
     hybrid_override_pattern: Option<String>,
@@ -3013,6 +3024,8 @@ fn model_config_from_raw(raw: RawModelConfig) -> ModelConfig {
         use_sliding_window: raw.use_sliding_window,
         kv_lora_rank: raw.kv_lora_rank,
         qk_rope_head_dim: raw.qk_rope_head_dim,
+        index_head_dim: raw.index_head_dim,
+        indexer_types: raw.indexer_types,
         layer_types: raw.layer_types,
         hybrid_override_pattern: raw.hybrid_override_pattern,
         attn_layer_indices: raw.attn_layer_indices,
@@ -3141,6 +3154,7 @@ mod tests {
 
     use super::collect_matching_names_sizes;
     use super::is_supported_tensor_file;
+    use super::parse_model_config_json;
     use super::resolve_cached_path;
     use crate::config::FetchConfig;
     use crate::error::FetchError;
@@ -3577,6 +3591,37 @@ mod tests {
         // The extension must be the FINAL path segment suffix, not a
         // substring elsewhere in the name.
         assert!(!is_supported_tensor_file("model.safetensors.bak"));
+    }
+
+    #[test]
+    fn model_config_reads_mla_dims_under_text_config() {
+        // Kimi-K2.5's shape: a multimodal top level without attention dims.
+        let config = parse_model_config_json(
+            r#"{"model_type": "kimi_k25", "text_config": {"model_type": "kimi_k2",
+                "num_hidden_layers": 61, "num_attention_heads": 64,
+                "kv_lora_rank": 512, "qk_rope_head_dim": 64}}"#,
+            "org/model",
+        )
+        .unwrap();
+        assert_eq!(config.model_type.as_deref(), Some("kimi_k2"));
+        assert_eq!(config.kv_lora_rank, Some(512));
+        assert_eq!(config.qk_rope_head_dim, Some(64));
+        assert_eq!(config.index_head_dim, None);
+    }
+
+    #[test]
+    fn model_config_reads_indexer_fields() {
+        let config = parse_model_config_json(
+            r#"{"model_type": "glm_moe_dsa", "num_hidden_layers": 2,
+                "index_head_dim": 128, "indexer_types": ["full", "shared"]}"#,
+            "org/model",
+        )
+        .unwrap();
+        assert_eq!(config.index_head_dim, Some(128));
+        assert_eq!(
+            config.indexer_types,
+            Some(vec!["full".to_owned(), "shared".to_owned()])
+        );
     }
 
     // ---------- `_with_config` twins (v0.12.3) ----------
