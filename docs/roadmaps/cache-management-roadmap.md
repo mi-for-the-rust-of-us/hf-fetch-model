@@ -1366,6 +1366,43 @@ Smaller findings were fixed too, in the help, the docs and the annotations, with
 
 ---
 
+### v0.14.5 — Repos whose files have no SHA-256: Xet V2, and SHA-256 git
+
+**Theme.** The Hub is gaining two repo formats, and hf-fm's checks assume neither. An **Xet V2** repo (`storageVersion` 2, in `huggingface_hub` 2.9.0: [#5608](https://github.com/huggingface/huggingface_hub/pull/5608), [#5609](https://github.com/huggingface/huggingface_hub/pull/5609)) tracks its large files by Xet hash, and the Hub gives no SHA-256 for them. A **SHA-256 git** repo (`hashAlgorithm` `sha256`) names its commits and git-stored files with 64 hex digits instead of 40. Found while re-surveying the [ecosystem](../rust-ecosystem-comparison.md) for January 2027.
+
+**How urgent.** Not yet: on 2027-01-01, 80 public models (40 trending, 40 of the newest with safetensors) were all `storageVersion` 1 and `sha1`. What follows comes from reading the code. hf-fm has not been run on either format.
+
+| What hf-fm assumes | What would happen |
+|---|---|
+| A file without an LFS SHA-256 is a small git-stored one | `cache verify` skips a V2 weight file of several GiB as `no LFS hash`, and still exits 0. The check after a download is skipped as well. |
+| A blob named with 64 hex digits is named by the SHA-256 of its content | In a SHA-256 git repo, a `config.json` blob is named by its git object ID, so an intact file looks corrupt to `cache move`, `cache move --relink`, `cache dedupe --verify` and `du --verify-duplicates`. The same would happen to V2 weights if the Hub names them by Xet hash, which is not known yet. |
+| The blob of a download is found through its SHA-256 | On Windows, a V2 file keeps its second copy until `cache dedupe` is run, and `status` no longer shows how far a partial download got. |
+| A commit hash has 40 digits | A 64-digit `--revision` is not recognised as a commit. `hf-hub` 1.0.0 has the same limit, lifted on its `main` branch. |
+
+The second row matters most: a skipped check is a gap, but a false report of corruption could make someone delete a good file.
+
+#### First step: a probe
+
+Before any code, find out what the Hub sends for a V2 file: its etag, `X-Linked-Etag`, `X-Linked-Size` and `X-Xet-Hash` headers; its entry in the `?blobs=true` listing hf-fm reads, and whether that entry carries the size and the Xet hash; and whether `hf-hub` 1.0.0 and the chunked path each download it. This needs a public V2 repo. `huggingface_hub`'s own tests create theirs on the Hub's staging server.
+
+#### Planned
+
+| Item | Scope | Needs the probe |
+|---|---|---|
+| No false corruption | A 64-digit blob name that is not the content's SHA-256 is compared with the file's SHA-256 git object ID, then with its Xet hash, before hf-fm calls it a mismatch. Only a file that fails the first comparison is read again. | no |
+| Say what was not checked | `cache verify` tells a large file without a SHA-256 from a small git-stored one, and its summary counts such files and their bytes. Whether they change the exit code is for the maintainer to decide. | no |
+| 64-digit commits | `is_commit_hash` accepts 40 or 64 digits; `hf-hub` is updated once it does too. | no |
+| Check by Xet hash | `cache verify` and the check after a download compare the Xet hash when the Hub gives one. `hf-xet` 1.8.2, already in the dependency tree, computes it from a local file without a network call (`hash_files_async`), though only from its `legacy` module. | yes |
+| Blobs found by etag | The Windows link and the partial-download figures use the file's etag when there is no SHA-256. | yes |
+
+**Tests.** Offline, on small fixtures: a blob named by each of the three hashes, intact and altered; a listing with a large file that has no `lfs` entry; a 64-digit commit. Then, against the first public V2 repo: a download, `cache verify`, `status` and `cache move` in a throwaway `HF_HOME`.
+
+**When.** The three items that need no probe make a release on their own. The other two wait for a public V2 repo and move to a later patch if none has appeared by then.
+
+**Out of scope:** creating or uploading to V2 repos; writing to `huggingface_hub`'s shared blob store; checking git-stored files against their git object ID in `cache verify`, as `hf cache verify` does.
+
+---
+
 ### v0.15.0 — Multi-GPU + multi-context `--check-gpu` matrix
 
 Renumbered from v0.14.0 on 2026-12-05, when v0.14.0 took `cache move --relink`. Moved to the [multi-GPU roadmap](multi-gpu-roadmap.md) on 2026-10-31: its theme is GPU reach, not cache management, and it waits on hardware (a second GPU) rather than on anything in the v0.12.x line. `--check-gpu all`, `--check-gpu --context-sweep`, `--check-gpu --processes` and the gated-repo estimated verdict are all there, with the reference analysis for the RTX 5050 in the PCIEX2 slot.
