@@ -3372,9 +3372,9 @@ fn diff_cached_collapse_json_is_additive() {
     ]));
     assert!(success, "diff --collapse --json should succeed: {stderr}");
     for note in [
-        "Left out 1 file (12.82 GiB) not named by model.safetensors.index.json \
+        "Left out 1 file (12.82 GiB) not named by the shard index \
          in openai/gpt-oss-20b: original/model.safetensors\n",
-        "Left out 7 files (60.77 GiB) not named by model.safetensors.index.json \
+        "Left out 7 files (60.77 GiB) not named by the shard index \
          in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, \
          original/model--00002-of-00007.safetensors, \
          original/model--00003-of-00007.safetensors and 4 more\n",
@@ -3517,7 +3517,7 @@ fn inspect_cached_repo_reads_only_the_indexed_shards() {
     let dir = temp_hf_home();
     let original = stage_twin_copy_repo(dir.path());
     let note = format!(
-        "Left out 1 file ({original} B) not named by model.safetensors.index.json: \
+        "Left out 1 file ({original} B) not named by the shard index: \
          original/model.safetensors\n"
     );
 
@@ -3570,10 +3570,85 @@ fn diff_cached_repo_reads_only_the_indexed_shards() {
         "each side counts the three indexed tensors, got:\n{stdout}"
     );
     let note = format!(
-        "Left out 1 file ({original} B) not named by model.safetensors.index.json \
+        "Left out 1 file ({original} B) not named by the shard index \
          in test-org/twin-copy: original/model.safetensors\n"
     );
     assert_eq!(stderr, format!("{note}{note}"), "one note per side");
+}
+
+/// Stages `test-org/pipe` in `hf_home`: a `diffusers` pipeline with one
+/// component, its fp16 twin and a root single-file checkpoint. Returns the
+/// snapshot directory.
+fn stage_pipeline_repo(hf_home: &std::path::Path) -> std::path::PathBuf {
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+    let repo = hf_home.join("hub").join("models--test-org--pipe");
+    std::fs::create_dir_all(repo.join("refs")).expect("create refs dir");
+    std::fs::write(repo.join("refs").join("main"), COMMIT).expect("write ref");
+    let snapshot = repo.join("snapshots").join(COMMIT);
+    std::fs::create_dir_all(snapshot.join("unet")).expect("create snapshot dir");
+    let put = |path: std::path::PathBuf, bytes: &[u8]| {
+        std::fs::write(path, bytes).expect("write file");
+    };
+    put(
+        snapshot.join("model_index.json"),
+        br#"{"_class_name":"P","unet":["diffusers","UNet2DConditionModel"]}"#,
+    );
+    put(
+        snapshot.join("all_in_one.safetensors"),
+        &safetensors_named("single"),
+    );
+    let unet = snapshot.join("unet");
+    put(
+        unet.join("diffusion_pytorch_model.safetensors"),
+        &safetensors_named("plain"),
+    );
+    put(
+        unet.join("diffusion_pytorch_model.fp16.safetensors"),
+        &safetensors_named("half"),
+    );
+    snapshot
+}
+
+#[test]
+fn inspect_cached_pipeline_names_each_reason() {
+    let dir = temp_hf_home();
+    let snapshot = stage_pipeline_repo(dir.path());
+    let inspect = || {
+        run(hf_fm().env("HF_HOME", dir.path()).args([
+            "inspect",
+            "test-org/pipe",
+            "--cached",
+            "--dtypes",
+        ]))
+    };
+    let (stdout, stderr, success) = inspect();
+    assert!(success, "inspect should succeed: {stderr}");
+    assert!(
+        stdout.contains("aggregated across 1 shard") && stdout.contains("1 tensor"),
+        "only the plain component is read, got:\n{stdout}"
+    );
+    let size = safetensors_named("half").len();
+    let single = safetensors_named("single").len();
+    assert_eq!(
+        stderr,
+        format!(
+            "Left out 1 file ({size} B) holding another variant of the weights: \
+             unet/diffusion_pytorch_model.fp16.safetensors\n\
+             Left out 1 file ({single} B) not read by the pipeline in model_index.json: \
+             all_in_one.safetensors\n"
+        )
+    );
+
+    std::fs::write(snapshot.join("model_index.json"), "{").expect("break the index");
+    let (_stdout, stderr, success) = inspect();
+    assert!(
+        success,
+        "a malformed model_index.json is not fatal: {stderr}"
+    );
+    assert!(
+        stderr.contains("Note: model_index.json could not be read"),
+        "and it is said, got:\n{stderr}"
+    );
 }
 
 #[test]

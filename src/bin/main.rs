@@ -5247,30 +5247,69 @@ const fn pluralize<'a>(n: usize, singular: &'a str, plural: &'a str) -> &'a str 
     if n == 1 { singular } else { plural }
 }
 
-/// Names, on stderr, the `.safetensors` files a repo-level read left out
-/// because the repo's `model.safetensors.index.json` does not name them.
+/// Says, on stderr, which `.safetensors` files a repo-level read left out and
+/// why, one note per reason, and whether a `model_index.json` went unread.
 ///
-/// Prints nothing when `left_out` is empty; see [`left_out_note`] for the
-/// wording. The note goes to stderr so that stdout stays pure `JSON` under
+/// Prints nothing when every file was read; see [`left_out_note`] for the
+/// wording. The notes go to stderr so that stdout stays pure `JSON` under
 /// `--json`.
-fn print_left_out_note(repo_id: Option<&str>, left_out: &[inspect::LeftOutFile]) {
-    let files: Vec<(&str, Option<u64>)> = left_out
-        .iter()
-        // BORROW: explicit .as_str() instead of Deref coercion
-        .map(|f| (f.filename.as_str(), f.size))
-        .collect();
-    if let Some(note) = left_out_note(repo_id, &files) {
+fn print_selection_notes<T>(repo_id: Option<&str>, read: &inspect::RepoSafetensors<T>) {
+    for note in left_out_notes(repo_id, &read.left_out) {
         eprintln!("{note}");
+    }
+    if let Some(why) = &read.pipeline_unread {
+        eprintln!("{}", pipeline_unread_note(repo_id, why));
     }
 }
 
-/// The note [`print_left_out_note`] prints for `files`, given as
-/// `(filename, size)`, or `None` when there are none.
+/// The notes for `left_out`, one per reason, in the order of
+/// [`inspect::LeftOutReason`]'s variants.
+fn left_out_notes(repo_id: Option<&str>, left_out: &[inspect::LeftOutFile]) -> Vec<String> {
+    let mut by_reason: BTreeMap<inspect::LeftOutReason, Vec<(&str, Option<u64>)>> = BTreeMap::new();
+    for file in left_out {
+        by_reason
+            .entry(file.reason)
+            .or_default()
+            // BORROW: explicit .as_str() instead of Deref coercion
+            .push((file.filename.as_str(), file.size));
+    }
+    by_reason
+        .into_iter()
+        .filter_map(|(reason, files)| left_out_note(repo_id, left_out_phrase(reason), &files))
+        .collect()
+}
+
+/// How a note describes the files left out for `reason`.
+const fn left_out_phrase(reason: inspect::LeftOutReason) -> &'static str {
+    match reason {
+        inspect::LeftOutReason::NotInIndex => "not named by the shard index",
+        inspect::LeftOutReason::Variant => "holding another variant of the weights",
+        inspect::LeftOutReason::NotInPipeline => "not read by the pipeline in model_index.json",
+        inspect::LeftOutReason::SecondCopy => "holding a second copy of the weights",
+        // EXPLICIT: `#[non_exhaustive]`; a later reason still gets a true phrase
+        _ => "not read by the model's loader",
+    }
+}
+
+/// The note for a `model_index.json` that could not be read.
+fn pipeline_unread_note(repo_id: Option<&str>, why: &str) -> String {
+    let scope = repo_id.map_or_else(String::new, |r| format!(" of {r}"));
+    format!(
+        "Note: model_index.json{scope} could not be read ({why}), so files outside the pipeline may be included"
+    )
+}
+
+/// The note for `files`, given as `(filename, size)`, that were left out for
+/// the same reason, which `phrase` states; `None` when there are none.
 ///
 /// `repo_id` is given when the command reads more than one repo (`diff`), so
 /// the note says which one. At most [`LEFT_OUT_NAMES_SHOWN`] names are
 /// listed, after the files' total size when every size is known.
-fn left_out_note(repo_id: Option<&str>, files: &[(&str, Option<u64>)]) -> Option<String> {
+fn left_out_note(
+    repo_id: Option<&str>,
+    phrase: &str,
+    files: &[(&str, Option<u64>)],
+) -> Option<String> {
     if files.is_empty() {
         return None;
     }
@@ -5290,7 +5329,7 @@ fn left_out_note(repo_id: Option<&str>, files: &[(&str, Option<u64>)]) -> Option
         format!(" and {more} more")
     };
     Some(format!(
-        "Left out {n} {}{total} not named by model.safetensors.index.json{scope}: {}{tail}",
+        "Left out {n} {}{total} {phrase}{scope}: {}{tail}",
         pluralize(n, "file", "files"),
         names.join(", ")
     ))
@@ -8192,9 +8231,8 @@ fn confirm_prompt(message: &str) -> bool {
 /// Collects all tensors from a repo into a name-keyed map.
 ///
 /// Inspects the repo's `.safetensors` files (cached or remote) and flattens
-/// tensors across shards into a single `HashMap`. When the repo has a
-/// `model.safetensors.index.json`, only the shards it names are read, and
-/// the files it leaves out are named on stderr.
+/// tensors across shards into a single `HashMap`. Only the files a loader
+/// would read are read, and the others are named on stderr.
 fn collect_repo_tensors(
     repo_id: &str,
     revision: Option<&str>,
@@ -8203,7 +8241,7 @@ fn collect_repo_tensors(
 ) -> Result<HashMap<String, inspect::TensorInfo>, FetchError> {
     let results: Vec<(String, inspect::SafetensorsHeaderInfo)> = if cached {
         let detailed = inspect::inspect_repo_safetensors_cached_detailed(repo_id, revision)?;
-        print_left_out_note(Some(repo_id), &detailed.left_out);
+        print_selection_notes(Some(repo_id), &detailed);
         detailed.shards
     } else {
         // BORROW: explicit String::from for Option<&str> → Option<String>
@@ -8219,7 +8257,7 @@ fn collect_repo_tensors(
             token.as_deref(),
             revision,
         ))?;
-        print_left_out_note(Some(repo_id), &remote_results.left_out);
+        print_selection_notes(Some(repo_id), &remote_results);
         remote_results
             .shards
             .into_iter()
@@ -11627,7 +11665,7 @@ fn run_inspect_repo(
         }
 
         let detailed = inspect::inspect_repo_safetensors_cached_detailed(repo_id, revision)?;
-        print_left_out_note(None, &detailed.left_out);
+        print_selection_notes(None, &detailed);
         let results = detailed.shards;
         if results.is_empty() {
             println!("No cached .safetensors files found for {repo_id}.");
@@ -11693,7 +11731,7 @@ fn run_inspect_repo(
         token.as_deref(),
         revision,
     ))?;
-    print_left_out_note(None, &detailed.left_out);
+    print_selection_notes(None, &detailed);
     let results = detailed.shards;
 
     if results.is_empty() {
@@ -16549,15 +16587,21 @@ More content.
     }
     #[test]
     fn left_out_note_is_empty_without_files() {
-        assert_eq!(left_out_note(None, &[]), None);
+        assert_eq!(left_out_note(None, "extra", &[]), None);
+        assert_eq!(left_out_notes(None, &[]), Vec::<String>::new());
     }
 
     #[test]
     fn left_out_note_names_one_file_with_its_size() {
         assert_eq!(
-            left_out_note(None, &[("original/model.safetensors", Some(2048))]).as_deref(),
+            left_out_note(
+                None,
+                "not named by the shard index",
+                &[("original/model.safetensors", Some(2048))]
+            )
+            .as_deref(),
             Some(
-                "Left out 1 file (2.0 KiB) not named by model.safetensors.index.json: \
+                "Left out 1 file (2.0 KiB) not named by the shard index: \
                  original/model.safetensors"
             )
         );
@@ -16573,9 +16617,9 @@ More content.
             ("original/e.safetensors", Some(5)),
         ];
         assert_eq!(
-            left_out_note(Some("org/model"), &files).as_deref(),
+            left_out_note(Some("org/model"), "not named by the shard index", &files).as_deref(),
             Some(
-                "Left out 5 files (15 B) not named by model.safetensors.index.json in org/model: \
+                "Left out 5 files (15 B) not named by the shard index in org/model: \
                  original/a.safetensors, original/b.safetensors, original/c.safetensors \
                  and 2 more"
             )
@@ -16586,10 +16630,8 @@ More content.
     fn left_out_note_drops_the_total_when_a_size_is_unknown() {
         let files = [("a.safetensors", Some(1)), ("b.safetensors", None)];
         assert_eq!(
-            left_out_note(None, &files).as_deref(),
-            Some(
-                "Left out 2 files not named by model.safetensors.index.json: a.safetensors, b.safetensors"
-            )
+            left_out_note(None, "not named by the shard index", &files).as_deref(),
+            Some("Left out 2 files not named by the shard index: a.safetensors, b.safetensors")
         );
     }
 }

@@ -268,8 +268,8 @@ Call `hf_fetch_model::inspect_safetensors`, `inspect_gguf`, `inspect_npz` or `in
 
 ```
 $ hf-fm diff openai/gpt-oss-20b openai/gpt-oss-120b --dtypes
-Left out 1 file (12.82 GiB) not named by model.safetensors.index.json in openai/gpt-oss-20b: original/model.safetensors
-Left out 7 files (60.77 GiB) not named by model.safetensors.index.json in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
+Left out 1 file (12.82 GiB) not named by the shard index in openai/gpt-oss-20b: original/model.safetensors
+Left out 7 files (60.77 GiB) not named by the shard index in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
   A: openai/gpt-oss-20b
   B: openai/gpt-oss-120b
 

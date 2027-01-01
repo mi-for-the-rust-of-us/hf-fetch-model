@@ -208,8 +208,8 @@ $ hf-fm diff RedHatAI/Llama-3.2-1B-Instruct-FP8 casperhansen/llama-3.2-1b-instru
   A: 371 tensors | B: 370 tensors | only-A: 337 | only-B: 336 | differ: 34 | match: 0
 
 $ hf-fm diff openai/gpt-oss-20b openai/gpt-oss-120b --dtypes
-Left out 1 file (12.82 GiB) not named by model.safetensors.index.json in openai/gpt-oss-20b: original/model.safetensors
-Left out 7 files (60.77 GiB) not named by model.safetensors.index.json in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
+Left out 1 file (12.82 GiB) not named by the shard index in openai/gpt-oss-20b: original/model.safetensors
+Left out 7 files (60.77 GiB) not named by the shard index in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
   A: openai/gpt-oss-20b
   B: openai/gpt-oss-120b
 
@@ -220,8 +220,8 @@ Left out 7 files (60.77 GiB) not named by model.safetensors.index.json in openai
   A: 459 tensors, 12.82 GiB | B: 687 tensors, 60.77 GiB | Δ: +228 tensors, +47.95 GiB
 
 $ hf-fm diff openai/gpt-oss-20b openai/gpt-oss-120b --collapse --limit 3
-Left out 1 file (12.82 GiB) not named by model.safetensors.index.json in openai/gpt-oss-20b: original/model.safetensors
-Left out 7 files (60.77 GiB) not named by model.safetensors.index.json in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
+Left out 1 file (12.82 GiB) not named by the shard index in openai/gpt-oss-20b: original/model.safetensors
+Left out 7 files (60.77 GiB) not named by the shard index in openai/gpt-oss-120b: original/model--00001-of-00007.safetensors, original/model--00002-of-00007.safetensors, original/model--00003-of-00007.safetensors and 4 more
   A: openai/gpt-oss-20b
   B: openai/gpt-oss-120b
 

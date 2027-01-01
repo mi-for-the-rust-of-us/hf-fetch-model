@@ -359,6 +359,7 @@ pub mod plan;
 pub mod progress;
 pub mod repo;
 mod retry;
+mod select;
 
 pub use chunked::build_client;
 pub use config::{
@@ -383,7 +384,7 @@ pub use inspect::{
     inspect_repo_safetensors_with_config, inspect_safetensors, inspect_safetensors_with_config,
 };
 // The result types of `inspect_repo_safetensors_detailed` (v0.14.3).
-pub use inspect::{LeftOutFile, RepoSafetensors};
+pub use inspect::{LeftOutFile, LeftOutReason, RepoSafetensors};
 pub use plan::{DownloadPlan, FilePlan, download_plan};
 pub use progress::{ProgressEvent, ProgressReceiver};
 

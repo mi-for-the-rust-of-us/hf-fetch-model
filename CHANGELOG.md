@@ -7,12 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`LeftOutFile::reason` says why a file was left out** (`LeftOutReason`:
+  `NotInIndex`, `Variant`, `NotInPipeline`, `SecondCopy`), and
+  `RepoSafetensors::pipeline_unread` says when a `model_index.json` could
+  not be read.
+
 ### Changed
 
 - **The lockfile moves the HTTP and TLS stack to its current releases:**
   `reqwest` 0.13.6, `aws-lc-rs` 1.20.0 and `aws-lc-sys` 0.48.0. The
   `ClientHello` is unchanged: `tests/tls.rs` still reads `X25519MLKEM768`
   first from every client.
+
+### Fixed
+
+- **A repo-level read counts each weight once in the cases v0.14.3 left
+  open.** `inspect <repo>`, `diff`, and the sizes `quants` gives safetensors
+  candidates now read what `transformers` or `diffusers` would load:
+  - a precision variant beside its plain file, such as
+    `model.fp16.safetensors` beside `model.safetensors`, is left out;
+  - in a `diffusers` pipeline (a repo with a `model_index.json`), only the
+    components it names are read, not the single-file checkpoints at the
+    root;
+  - a subfolder's own shard index is followed within that folder;
+  - a root `consolidated*.safetensors`, or an `original/` folder, whose size
+    matches the root weights' is a second copy, even without an index.
+
+  Each file left out is named on stderr with the reason.
 
 ## [0.14.3] — Repo-level reads follow the shard index
 
