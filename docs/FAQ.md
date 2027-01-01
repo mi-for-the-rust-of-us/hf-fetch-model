@@ -114,7 +114,7 @@ Reach for `safetensors_explorer` when you want to sit at a TUI and explore a mod
 Several Rust tools now do part of what hf-fm does, and a few do it better on their own axis. The [ecosystem survey](rust-ecosystem-comparison.md) scores 30-odd of them on hf-fm's 14 capability areas and is re-checked at each survey date; in short, as of January 2027:
 
 - [`xpeek`](https://github.com/samehaisaa/xpeek) reads safetensors, GGUF and PyTorch headers over HTTP Range too, diffs two Hub repos remotely (across formats, and on tensor values, a model against its quantized GGUF included), and gives a pickle load-safety verdict (`xpeek check`), which hf-fm does not.
-- [`loadmaster`](https://github.com/bercaakbayir/loadmaster) plans GPU fit from real GGUF and safetensors headers, including MLA attention (which `--check-gpu` skips), `--n-cpu-moe` offload and a split across several GPUs, and prints the `llama-server` command to run. Its next version, 0.4.0, also downloads GGUFs into the HuggingFace cache and hard-links duplicates across stores.
+- [`loadmaster`](https://github.com/bercaakbayir/loadmaster) plans GPU fit from real GGUF and safetensors headers, including MLA attention, `--n-cpu-moe` offload and a split across several GPUs, and prints the `llama-server` command to run. Its next version, 0.4.0, also downloads GGUFs into the HuggingFace cache and hard-links duplicates across stores.
 - [`sift`](https://github.com/maxgfr/sift) ranks a repo's quants from their real headers, on quality, with a speed estimate; it fits them against host memory, not VRAM.
 - [`llmfit`](https://github.com/AlexsJones/llmfit), by far the most used, answers "which models fit this machine?" from a catalog, across GPU vendors and machines.
 
@@ -358,13 +358,14 @@ The estimate is **parameter-driven, not a per-model lookup table** — it applie
 - **GQA** (Llama-3, Mistral): uses `num_key_value_heads`, not the query-head count (often a 4×+ difference).
 - **Sliding window** (Mistral, Phi): KV caps at the window. Gemma-2 / Gemma-3 mix local and global layers, which are *blended* (global layers at full context + local layers at the window).
 - **Hybrid Mamba/attention** (Granite-4, Nemotron-H, Bamba, Qwen3-Next): KV applies only to the few attention layers, and a separate `Recurrent state` line reports the fixed Mamba2 state (which does **not** grow with context). This is why a hybrid fits far more context than a same-size transformer.
-- **MLA** (DeepSeek): the naive formula overestimates ~10×, so it is **skipped** with a note rather than printing a wrong number.
+- **MLA** (since v0.14.6: DeepSeek-V2 to V3.2, Kimi K2 and K2.5, GLM-4.7-Flash, GLM-5 to 5.2, Mistral Small 4, Hy4 and others): each layer caches one compressed vector per token, so the formula becomes `layers × (kv_lora_rank + qk_rope_head_dim) × N × dtype_bytes`, plus an indexer key on the layers that have one (DeepSeek-V3.2, GLM-5, Hy4). The per-head formula above would give about 7 times too much for DeepSeek-V2-Lite and 25 times for DeepSeek-V3.
 
 `--context` requires `--check-gpu`, and composes with `--json` (the `gpu_check` object gains a `kv_cache` sub-object and `model.total_bytes`).
 
 **Known limitations** — all flagged in the output, none silent:
 
-- **MLA is skipped, not estimated.** DeepSeek-V2/V3 print `KV cache: skipped (MLA / latent attention — naive estimate unreliable)` and fall back to the weights-only verdict.
+- **The MLA figure assumes an engine that caches the compressed vector.** `llama.cpp`, vLLM and `transformers` 5.15 or later do. Earlier `transformers` releases cache every head in full, which for DeepSeek-V3 is 71 times more; so does `llama.cpp` with a GGUF converted before it supported MLA.
+- **Other MLA models are skipped.** MiniCPM3, Kimi-Linear, Ling-3.0 and Mistral Large 4, among others, lay their cache out differently, or differently from one engine to the next. They print `KV cache: skipped (MLA / latent attention: …)` with the reason, and the verdict falls back to the weights alone.
 - **Mixed sliding-window is approximate** (within a few percent): the Gemma blend models the *count* of local vs global layers, not their exact positions in the stack.
 - **KV dtype is assumed equal to the activation dtype.** The KV element size comes from the config's `torch_dtype` (bf16 / fp16 = 2 bytes), independent of weight quantization. If you run an FP8 / Q4 KV cache to fit more context, the real figure is smaller — so treat the reported number as a safe upper bound.
 - **Non-Mamba2 recurrent state is excluded.** For Qwen3-Next (Gated DeltaNet) and Jamba (Mamba1) the *attention* KV is correct, but the recurrent state is labeled `excluded (small, constant)` rather than computed — it is tens of MiB and constant in context, so it never flips a consumer-GPU verdict.
