@@ -1389,17 +1389,74 @@ Before any code, find out what the Hub sends for a V2 file: its etag, `X-Linked-
 
 | Item | Scope | Needs the probe |
 |---|---|---|
-| No false corruption | A 64-digit blob name that is not the content's SHA-256 is compared with the file's SHA-256 git object ID, then with its Xet hash, before hf-fm calls it a mismatch. Only a file that fails the first comparison is read again. | no |
-| Say what was not checked | `cache verify` tells a large file without a SHA-256 from a small git-stored one, and its summary counts such files and their bytes. Whether they change the exit code is for the maintainer to decide. | no |
+| No false corruption | A 64-digit blob name that is not the content's SHA-256 is compared with the file's SHA-256 git object ID before hf-fm calls it a mismatch. Only a file that fails the first comparison is read again. | no |
+| Say what was not checked | `cache verify` tells a large file without a SHA-256 from a small git-stored one, and its summary counts such files and their bytes. The exit code does not change: nothing is known to be wrong with them. | no |
 | 64-digit commits | `is_commit_hash` accepts 40 or 64 digits; `hf-hub` is updated once it does too. | no |
-| Check by Xet hash | `cache verify` and the check after a download compare the Xet hash when the Hub gives one. `hf-xet` 1.8.2, already in the dependency tree, computes it from a local file without a network call (`hash_files_async`), though only from its `legacy` module. | yes |
+| Check by Xet hash | `cache verify`, the check after a download and the blob-name checks compare the Xet hash, if V2 blobs turn out to be named by it. `hf-xet` 1.8.2, already in the dependency tree, computes it from a local file without a network call (`hash_files_async`), but from its `legacy` module and with a context type it does not re-export, so hf-fm would depend on its internal crates. | yes |
 | Blobs found by etag | The Windows link and the partial-download figures use the file's etag when there is no SHA-256. | yes |
-
-**Tests.** Offline, on small fixtures: a blob named by each of the three hashes, intact and altered; a listing with a large file that has no `lfs` entry; a 64-digit commit. Then, against the first public V2 repo: a download, `cache verify`, `status` and `cache move` in a throwaway `HF_HOME`.
 
 **When.** The three items that need no probe make a release on their own. The other two wait for a public V2 repo and move to a later patch if none has appeared by then.
 
 **Out of scope:** creating or uploading to V2 repos; writing to `huggingface_hub`'s shared blob store; checking git-stored files against their git object ID in `cache verify`, as `hf cache verify` does.
+
+#### Plan for the three items that need no probe
+
+Agreed on 2027-01-01, and run with the `plan-in-a-pr` skill: this section is the first commit of [#45](https://github.com/mi-for-the-rust-of-us/hf-fetch-model/pull/45), from the `plan/v0.14.5` branch.
+
+**What checking the entry against the code changed.** The comparison with the Xet hash moved to the items that wait, for the reason in the table. Until then, a file that matches neither hash is reported as corrupt or belonging to a Xet V2 repo, which hf-fm cannot check yet. And "large" has a natural limit, 10 MiB: in 193 public repos read on 2027-01-01, 3,345 files had no LFS entry and the largest was 9.52 MiB.
+
+**A blob name is checked against both hashes it can be,** by one `pub(crate)` helper in `src/checksum.rs`. The SHA-256 is compared first, as before, so an ordinary cache is read no more than it was.
+
+| Where | In a SHA-256 git repo, before | After |
+|---|---|---|
+| `cache move` | warns that intact files are corrupt | no warning |
+| `cache move --relink`, blobs and snapshot copies | refuses an intact copy | accepts it |
+| `cache dedupe --verify` | skips intact pairs as corrupt | links them |
+| `du --verify-duplicates` | reports a copy that differs | identical |
+
+**`cache verify` says what it could not check.** `VerifyStatus`, which is `#[non_exhaustive]`, gains one variant:
+
+```rust
+/// Present, over 10 MiB, and listed without a SHA-256: not checked.
+NoSha256,
+```
+
+The summary counts those files and their bytes, and a warning goes to stderr. Files up to 10 MiB keep `no LFS hash`.
+
+**64-digit commits.** `cache_layout::is_commit_hash` accepts 40 or 64 digits.
+
+| # | Commit |
+|---|---|
+| 1 | `docs(roadmap): plan v0.14.5` |
+| 2 | `fix(cache): recognise blobs named by a SHA-256 git object ID` |
+| 3 | `feat(verify): say which large files could not be checked` |
+| 4 | `fix(cache): accept 64-digit commit hashes` |
+| 5 | `docs: v0.14.5` |
+| 6 | Consistency pass by a fresh subagent, with `huggingface_hub`'s `_verification.py` and `_local_file_matches_sha256_etag` as the reference |
+| 7 | `chore(release): bump version to v0.14.5` |
+
+**Verification.**
+
+- The git object ID, against `git hash-object` in a SHA-256 repository.
+- For each of the four commands: an intact blob under each kind of name, and an altered one, which must still be reported.
+- No SHA-256 at exactly 10 MiB, one byte over, and absent; 40 and 64 digits accepted as a commit, 63 and 65 refused.
+- Nothing changed on an ordinary repo: `cache verify`, `du --verify-duplicates` and a `cache move` round trip in a throwaway `HF_HOME`, before and after.
+- The test suite on macOS, run by the maintainer after the merge and before the tag.
+
+#### As implemented
+
+The plan held. One function, `checksum::names_content`, answers for `cache move`, `cache move --relink`'s blobs, `cache dedupe --verify` and `du --verify-duplicates`; a relink's snapshot files are compared with a set of names, so they have their own test of both hashes.
+
+**End to end,** on `hf-internal-testing/tiny-random-gpt2` in a throwaway `HF_HOME`, v0.14.4 against this branch. On the repo as it is, the two gave the same output but for disk space and read speed. With its seven git-stored blobs renamed to their SHA-256 object IDs, v0.14.4 called all seven corrupt or different in `du --verify-duplicates`, `cache move` and `cache dedupe --verify`; this branch confirmed all ten files.
+
+**The review** (commit 6, by a fresh subagent with `huggingface_hub`'s source as the reference) found no corruption newly missed, and four things to fix:
+
+1. **The object ID was computed for a file of any size,** while `huggingface_hub` stops at 10 MiB, the most git holds on the Hub. A large blob that did not match would have been read a second time for nothing, with the progress bar still.
+2. **Messages and docs sent the reader to `cache verify` for files it skips.** It checks the files listed with a SHA-256, not small git-stored ones. The claim was older than this release.
+3. **A Xet V2 file of at most 10 MiB still reads `no LFS hash`.** The listing gives no way known yet to tell it from a git-stored one, so the docs say so.
+4. **"Nothing is known to be wrong" was too strong** for a file whose content was not read.
+
+Left as it is: a file listed at one size and cached at another is not reported as such when it has no SHA-256. That waits with the other Xet V2 items.
 
 ---
 

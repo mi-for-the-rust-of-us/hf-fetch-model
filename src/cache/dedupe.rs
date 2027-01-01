@@ -113,9 +113,10 @@ pub enum DedupeSkipReason {
     DownloadInProgress,
     /// No blob of its length holds the same bytes, or none is left.
     Differs,
-    /// It holds the same bytes as its blob, but they do not hash to the
-    /// `SHA256` the blob is named by: both are corrupt (`--verify` only).
-    /// Linking would lose nothing, but they are reported, not linked.
+    /// It holds the same bytes as its blob, but the blob's 64-hex-digit name
+    /// is neither their `SHA256` nor their `SHA256` git object ID
+    /// (`--verify` only): both are corrupt, or the repo is a Xet V2 one, whose
+    /// files hf-fm cannot check. Reported, not linked.
     HashMismatch,
     /// Another process has the file open or mapped, or (on Windows, where
     /// both answer "access denied" to the replacement) the file is read-only.
@@ -139,7 +140,8 @@ impl std::fmt::Display for DedupeSkipReason {
             }
             Self::Differs => f.write_str("no blob of its length holds the same bytes"),
             Self::HashMismatch => f.write_str(
-                "it equals its blob, but neither hashes to the SHA-256 the blob is named by",
+                "it equals its blob, but the blob's name is neither their SHA-256 nor their git object ID \
+                 (both are corrupt, or the repo is a Xet V2 one, which hf-fm cannot check yet)",
             ),
             Self::InUse => f.write_str("in use by another process, or read-only"),
             Self::NoHardLinks => f.write_str("the volume cannot hard-link it to its blob"),
@@ -214,11 +216,11 @@ pub fn plan_dedupe(repo_id: &str) -> Result<DedupePlan, FetchError> {
 /// Each copy is compared with its blobs byte for byte, stopping at the first
 /// difference; the first equal blob wins. With `verify`, the copy is also
 /// hashed while it is compared, and a pair whose bytes do not hash to the
-/// blob's 64-hex-digit name is skipped as
-/// [`HashMismatch`](DedupeSkipReason::HashMismatch); a blob named otherwise is
-/// linked and counted in [`DedupeReport::unverified`]. The replacement never
-/// leaves the pointer missing: a link is made under a temporary name and
-/// renamed over it.
+/// blob's 64-hex-digit name, as a `SHA256` or as a `SHA256` git object ID, is
+/// skipped as [`HashMismatch`](DedupeSkipReason::HashMismatch); a blob named
+/// otherwise is linked and counted in [`DedupeReport::unverified`]. The
+/// replacement never leaves the pointer missing: a link is made under a
+/// temporary name and renamed over it.
 ///
 /// Nothing is touched while a download into the repo is in progress, checked
 /// again before each file because the plan may be old and a download may
@@ -530,8 +532,11 @@ fn dedupe_one(
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
                     if super::is_sha256_hex(&name) {
-                        if crate::checksum::lower_hex(&hasher.finalize()) != name {
-                            return Outcome::Skipped(DedupeSkipReason::HashMismatch);
+                        let digest = crate::checksum::lower_hex(&hasher.finalize());
+                        match crate::checksum::names_content(&name, &digest, blob) {
+                            Ok(true) => {}
+                            Ok(false) => return Outcome::Skipped(DedupeSkipReason::HashMismatch),
+                            Err(e) => return Outcome::Skipped(skip_reason(&e)),
                         }
                     } else {
                         unverified = true;
@@ -1131,6 +1136,26 @@ mod tests {
         assert_eq!(report.skipped.len(), 1);
         assert!(report.skipped[0].path.ends_with("tokenizer.bin"));
         assert_eq!(report.skipped[0].reason, DedupeSkipReason::HashMismatch);
+    }
+
+    /// `--verify` in a repo whose git hash is `SHA256`: a git-stored file's
+    /// blob, named by its object ID, is confirmed. Until v0.14.5 the pair was
+    /// skipped as corrupt.
+    #[test]
+    fn verify_confirms_a_blob_named_by_its_sha256_object_id() {
+        let (_tmp, repo_dir, blob, snap) = repo("deadbeef", b"{\"a\": 1}");
+        let named = blob.with_file_name(
+            crate::checksum::git_sha256_hex_of_file(&blob)
+                .unwrap()
+                .unwrap(),
+        );
+        std::fs::rename(&blob, &named).unwrap();
+        std::fs::copy(&named, snap.join("config.json")).unwrap();
+
+        let report = apply_dedupe(&plan_in(&repo_dir, "org/model"), true);
+
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+        assert_eq!((report.linked, report.unverified), (1, 0));
     }
 
     /// The copy, symlink and hard-link layouts in one repo: only the copy is

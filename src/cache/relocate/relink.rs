@@ -24,10 +24,11 @@ use std::path::{Component, Path, PathBuf};
 
 use super::{
     ASIDE_SUFFIX, COPY_BLOCK, Entry, EntryKind, MoveEvent, MoveKind, MoveOriginal, MovePlan,
-    MoveRecovery, MoveReport, RELINK_SUFFIX, STAGING_SUFFIX, blob_name, count_entries,
-    create_dir_link, download_in_progress_at, fresh_download_in_progress, hash_file, holds_repo,
-    is_empty_dir, is_inside, is_network_path, link_destination, link_escapes, move_dir_child,
-    remove_dir_link, rename_error, same_dir, same_tree, strip_verbatim_prefix, walk,
+    MoveRecovery, MoveReport, RELINK_SUFFIX, STAGING_SUFFIX, blob_name, blob_name_mismatch,
+    count_entries, create_dir_link, download_in_progress_at, fresh_download_in_progress, hash_file,
+    holds_repo, is_empty_dir, is_inside, is_network_path, link_destination, link_escapes,
+    move_dir_child, remove_dir_link, rename_error, same_dir, same_tree, strip_verbatim_prefix,
+    walk,
 };
 use crate::cache_layout::RepoType;
 use crate::error::FetchError;
@@ -417,7 +418,8 @@ enum Action {
     /// Counted as unchecked without being read: a blob named by a git hash,
     /// or a snapshot file of no `SHA256`-named blob's length.
     Unchecked,
-    /// Hashed and compared with its own name: a blob named by a `SHA256`.
+    /// Hashed and compared with its own name: a blob named by 64 hex digits,
+    /// its `SHA256` or its `SHA256` git object ID.
     HashBlob,
     /// Hashed and compared with the names of the `SHA256`-named blobs of its
     /// length: a snapshot file.
@@ -431,11 +433,12 @@ enum Action {
 // EXHAUSTIVE: internal to the check; this module owns and matches all variants
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
-    /// Its bytes hash to the `SHA256` they are checked against.
+    /// Its bytes hash to the name they are checked against, as a `SHA256` or
+    /// as a `SHA256` git object ID.
     Checked,
     /// No `SHA256` name can check it.
     Unchecked,
-    /// Its bytes do not hash to the `SHA256` they are checked against: a
+    /// Its bytes do not hash to the name they are checked against: a
     /// blob's own name, or for a snapshot file the name of any blob of its
     /// length, when no blob of that length is named by a git hash.
     Mismatch,
@@ -539,19 +542,35 @@ impl CheckPlan {
             .count()
     }
 
-    /// What hashing a snapshot file of length `len` to `digest` shows.
-    fn judge_snapshot(&self, len: u64, digest: &str) -> Outcome {
-        if self
-            .hex_names
-            .get(&len)
-            .is_some_and(|names| names.contains(digest))
-        {
+    /// What hashing the snapshot file at `path`, of length `len`, to `digest`
+    /// shows. It is read again, for its git object ID, only when no blob of
+    /// its length is named by `digest`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`std::io::Error`] if the file has to be read again and cannot
+    /// be.
+    fn judge_snapshot(
+        &self,
+        len: u64,
+        digest: &str,
+        path: &Path,
+    ) -> Result<Outcome, std::io::Error> {
+        let names = self.hex_names.get(&len);
+        if names.is_some_and(|names| names.contains(digest)) {
+            return Ok(Outcome::Checked);
+        }
+        let object_id = crate::checksum::git_sha256_hex_of_file(path)?;
+        let named_by_git = names
+            .zip(object_id)
+            .is_some_and(|(names, id)| names.contains(&id));
+        Ok(if named_by_git {
             Outcome::Checked
         } else if self.other_lens.contains(&len) {
             Outcome::Unchecked
         } else {
             Outcome::Mismatch
-        }
+        })
     }
 }
 
@@ -572,7 +591,7 @@ fn is_snapshot_file(rel: &Path) -> bool {
 /// plan into a different relink, or in any of the ways [`plan_relink`]
 /// refuses.
 /// Returns [`FetchError::InvalidArgument`] if a file of the copy does not
-/// hash to the `SHA256` it is checked against, if the copy changed while it
+/// hash to the blob name it is checked against, if the copy changed while it
 /// was checked, or if a link to it does not read as the copy.
 /// Returns [`FetchError::Io`] if the new link cannot be made, the old one
 /// removed, or the new one renamed onto the entry, or on any other
@@ -658,7 +677,7 @@ where
 /// # Errors
 ///
 /// Returns [`FetchError::InvalidArgument`] if a file does not hash to the
-/// `SHA256` it is checked against, naming the first.
+/// name it is checked against, naming the first.
 /// Returns [`FetchError::Io`] if a file cannot be read.
 fn check_copy<F>(
     plan: &MovePlan,
@@ -698,21 +717,26 @@ where
                     path: &e.rel,
                     len,
                 });
-                let digest = hash_file(&plan.source.join(&e.rel), &mut buf, |n| {
+                let path = plan.source.join(&e.rel);
+                let io = |err: std::io::Error| FetchError::Io {
+                    // BORROW: explicit .clone() for owned PathBuf
+                    path: path.clone(),
+                    source: err,
+                };
+                let digest = hash_file(&path, &mut buf, |n| {
                     done = done.saturating_add(n);
                     on_event(MoveEvent::Progress { done, total });
                 })?;
                 report.hashed_files += 1;
                 report.hashed_bytes = report.hashed_bytes.saturating_add(len);
                 let outcome = if *action == Action::HashBlob {
-                    // BORROW: explicit .as_str() instead of Deref coercion
-                    if blob_name(&e.rel) == Some(digest.as_str()) {
-                        Outcome::Checked
-                    } else {
+                    if blob_name_mismatch(&e.rel, &digest, &path).map_err(io)? {
                         Outcome::Mismatch
+                    } else {
+                        Outcome::Checked
                     }
                 } else {
-                    checks.judge_snapshot(len, &digest)
+                    checks.judge_snapshot(len, &digest, &path).map_err(io)?
                 };
                 if *action == Action::HashSnapshot && outcome == Outcome::Checked {
                     report.duplicated_copies += 1;
@@ -737,8 +761,9 @@ where
         .collect();
     if let Some(first) = mismatched.first() {
         return Err(FetchError::InvalidArgument(format!(
-            "the copy at {} holds {} file(s) whose bytes do not hash to the SHA-256 they are checked against \
-             (first: {}; refusing to relink {} to it)",
+            "the copy at {} holds {} file(s) whose bytes do not hash to the blob name they are checked against, \
+             as a SHA-256 or as a git object ID: they are corrupt, or the repo is a Xet V2 one, which \
+             hf-fm cannot check yet (first: {}; refusing to relink {} to it)",
             plan.source.display(),
             mismatched.len(),
             first.display(),
@@ -1223,6 +1248,40 @@ mod tests {
         let report = apply_move(&p, false).unwrap();
         assert_eq!(report.hashed_files, 4);
         assert_eq!(report.unchecked_files, 2, "the git blob, and config.json");
+        assert!(links_to(&f, &new_dir));
+    }
+
+    /// A repo whose git hash is `SHA256`: a git-stored file's blob is named by
+    /// its object ID, of 64 digits like an LFS file's `SHA256`. Until v0.14.5
+    /// an intact copy of it was refused as corrupt.
+    #[test]
+    fn a_blob_named_by_its_sha256_object_id_is_checked_and_an_altered_one_refused() {
+        let f = fixture();
+        let blobs = blobs_dir(&f.repo);
+        let config = blobs.join("config");
+        std::fs::write(&config, b"{}").unwrap();
+        let id = crate::checksum::git_sha256_hex_of_file(&config)
+            .unwrap()
+            .unwrap();
+        std::fs::rename(&config, blobs.join(&id)).unwrap();
+        let (old, new_dir) = moved_and_copied(&f);
+        let _away = take_away(&old);
+        let copy = new_dir.join(FOLDER);
+
+        // The snapshot's config.json altered, then its blob, then neither.
+        for path in [
+            pointer_path(&copy, "c0ffee", "config.json"),
+            blobs_dir(&copy).join(&id),
+        ] {
+            std::fs::write(&path, b"[]").unwrap();
+            let err = apply_move(&relink(&f, &new_dir).unwrap(), false)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("holds 1 file(s)"), "{err}");
+            std::fs::write(&path, b"{}").unwrap();
+        }
+        let report = apply_move(&relink(&f, &new_dir).unwrap(), false).unwrap();
+        assert_eq!((report.hashed_files, report.unchecked_files), (4, 0));
         assert!(links_to(&f, &new_dir));
     }
 
