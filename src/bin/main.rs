@@ -7629,6 +7629,10 @@ fn format_verify_line(
             "  \u{2014} {filename:<fw$} {:>10}  no LFS hash",
             format_size(size)
         ),
+        cache::VerifyStatus::NoSha256 => format!(
+            "  ? {filename:<fw$} {:>10}  NOT CHECKED (no SHA-256 from the Hub)",
+            format_size(size)
+        ),
         // "not cached", not "MISSING", which read as "lost" (the 2026-12-05
         // dogfooding note): the file is on the Hub and was never downloaded.
         cache::VerifyStatus::Missing => {
@@ -7636,6 +7640,89 @@ fn format_verify_line(
         }
         // EXPLICIT: future VerifyStatus variants display as UNKNOWN
         _ => format!("  ? {filename:<fw$} {:>10}  UNKNOWN", format_size(size)),
+    }
+}
+
+/// How many files `cache verify` found in each [`cache::VerifyStatus`].
+#[derive(Debug, Default)]
+struct VerifyTotals {
+    /// Files listed.
+    files: usize,
+    /// Files whose `SHA256` matches.
+    ok: usize,
+    /// Files whose `SHA256` does not match.
+    mismatch: usize,
+    /// Small git-stored files, which have no LFS hash.
+    skipped: usize,
+    /// Files listed but not cached.
+    missing: usize,
+    /// Large files the Hub lists without a `SHA256`.
+    unchecked: usize,
+    /// Bytes in the `unchecked` files.
+    unchecked_bytes: u64,
+}
+
+impl VerifyTotals {
+    /// Counts `results`.
+    fn of(results: &[cache::FileVerification]) -> Self {
+        let mut totals = Self {
+            files: results.len(),
+            ..Self::default()
+        };
+        // EXPLICIT: tallies each status into its own counter
+        for r in results {
+            match &r.status {
+                cache::VerifyStatus::Ok => totals.ok += 1,
+                cache::VerifyStatus::Mismatch { .. } => totals.mismatch += 1,
+                cache::VerifyStatus::Skipped => totals.skipped += 1,
+                cache::VerifyStatus::Missing => totals.missing += 1,
+                cache::VerifyStatus::NoSha256 => {
+                    totals.unchecked += 1;
+                    totals.unchecked_bytes = totals.unchecked_bytes.saturating_add(r.size);
+                }
+                // EXPLICIT: future VerifyStatus variants do not contribute to
+                // any counted bucket; the per-file `?` line already reflected them.
+                _ => {}
+            }
+        }
+        totals
+    }
+
+    /// The summary line. Files that could not be checked are named only when
+    /// there are some, so an ordinary repo's line is what it always was.
+    fn summary(&self) -> String {
+        let unchecked = if self.unchecked > 0 {
+            format!(
+                ", {} not checked ({})",
+                self.unchecked,
+                format_size(self.unchecked_bytes)
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "{} {}: {} SHA256 OK, {} mismatch, {} skipped, {} not cached{unchecked}",
+            self.files,
+            pluralize(self.files, "file", "files"),
+            self.ok,
+            self.mismatch,
+            self.skipped,
+            self.missing
+        )
+    }
+
+    /// The warning for the files that could not be checked, or `None`.
+    fn warning(&self) -> Option<String> {
+        (self.unchecked > 0).then(|| {
+            format!(
+                "warning: {} {} ({}) could not be checked: the Hub gives no SHA-256 for {}, as in a \
+                 Xet V2 repo, which hf-fm cannot check yet",
+                self.unchecked,
+                pluralize(self.unchecked, "file", "files"),
+                format_size(self.unchecked_bytes),
+                pluralize(self.unchecked, "it", "them")
+            )
+        })
     }
 }
 
@@ -7762,32 +7849,14 @@ fn run_cache_verify(
         return Ok(());
     }
 
-    // Footer counts, derived from the final results so we don't carry
-    // mutable state through the closure.
-    let mut ok_count: usize = 0;
-    let mut mismatch_count: usize = 0;
-    let mut skipped_count: usize = 0;
-    let mut missing_count: usize = 0;
-    for r in &results {
-        match &r.status {
-            cache::VerifyStatus::Ok => ok_count += 1,
-            cache::VerifyStatus::Mismatch { .. } => mismatch_count += 1,
-            cache::VerifyStatus::Skipped => skipped_count += 1,
-            cache::VerifyStatus::Missing => missing_count += 1,
-            // EXPLICIT: future VerifyStatus variants do not contribute to
-            // any counted bucket; the per-file `?` line already reflected them.
-            _ => {}
-        }
+    // Derived from the final results, so the closure carries no mutable state.
+    let totals = VerifyTotals::of(&results);
+    println!("\n{}", totals.summary());
+    if let Some(warning) = totals.warning() {
+        eprintln!("{warning}");
     }
 
-    let total = results.len();
-    println!();
-    println!(
-        "{total} {}: {ok_count} SHA256 OK, {mismatch_count} mismatch, \
-         {skipped_count} skipped, {missing_count} not cached",
-        pluralize(total, "file", "files")
-    );
-
+    let mismatch_count = totals.mismatch;
     if mismatch_count > 0 {
         return Err(FetchError::InvalidArgument(format!(
             "{mismatch_count} {} failed SHA256 verification",
@@ -14861,6 +14930,44 @@ mod tests {
         let line = format_verify_line("tf_model.h5", 0, &cache::VerifyStatus::Missing, 12);
         assert!(line.ends_with("  not cached"), "got {line:?}");
         assert!(!line.contains("MISSING"), "got {line:?}");
+    }
+
+    /// A large file the Hub gives no SHA-256 for is counted apart from the
+    /// small git-stored ones, and warned about; without one, the summary is
+    /// what it was before v0.14.5.
+    #[test]
+    fn verify_counts_the_large_files_it_could_not_check() {
+        let file = |size, status| cache::FileVerification {
+            // BORROW: explicit .to_owned() for &str → owned String
+            filename: "f".to_owned(),
+            size,
+            status,
+        };
+        let mut results = vec![
+            file(5, cache::VerifyStatus::Ok),
+            file(5, cache::VerifyStatus::Skipped),
+            file(5, cache::VerifyStatus::Missing),
+        ];
+        let totals = VerifyTotals::of(&results);
+        assert_eq!(
+            totals.summary(),
+            "3 files: 1 SHA256 OK, 0 mismatch, 1 skipped, 1 not cached"
+        );
+        assert_eq!(totals.warning(), None);
+
+        results.push(file(3 << 30, cache::VerifyStatus::NoSha256));
+        let totals = VerifyTotals::of(&results);
+        assert_eq!(
+            totals.summary(),
+            "4 files: 1 SHA256 OK, 0 mismatch, 1 skipped, 1 not cached, 1 not checked (3.00 GiB)"
+        );
+        let warning = totals.warning().unwrap();
+        assert!(
+            warning.starts_with("warning: 1 file (3.00 GiB) could not be checked"),
+            "{warning}"
+        );
+        let line = format_verify_line("m.bin", 3 << 30, &cache::VerifyStatus::NoSha256, 5);
+        assert!(line.contains("NOT CHECKED"), "{line}");
     }
 
     /// `--strict` fails only when asked to and when a link does not resolve,

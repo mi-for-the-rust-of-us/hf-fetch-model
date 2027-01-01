@@ -2323,6 +2323,11 @@ pub enum VerifyStatus {
     /// git-stored file); verification skipped. An absent one is
     /// [`VerifyStatus::Missing`] (until v0.14.0 it was reported here).
     Skipped,
+    /// File is in the local snapshot and larger than a git-stored file can
+    /// be (10 MiB), but the Hub lists no `SHA256` for it, as in a Xet V2
+    /// repo: its content was not checked (new in v0.14.5; it was reported as
+    /// [`VerifyStatus::Skipped`] until then).
+    NoSha256,
     /// File is absent from the local snapshot directory: listed on the Hub
     /// but never downloaded, which is not a fault. `hf-fm cache verify`
     /// prints it as `not cached` (since v0.13.1).
@@ -2402,9 +2407,10 @@ pub enum VerifyEvent<'a> {
 /// that has an LFS `SHA256`, reads the local cached file and compares.
 ///
 /// Files without LFS metadata (small git-stored files such as `config.json`)
-/// are reported as [`VerifyStatus::Skipped`]; files absent from the snapshot
-/// directory are reported as [`VerifyStatus::Missing`]. Both are
-/// non-failures — only [`VerifyStatus::Mismatch`] indicates a corrupted file.
+/// are reported as [`VerifyStatus::Skipped`], or as
+/// [`VerifyStatus::NoSha256`] when they are too large to be stored in git;
+/// files absent from the snapshot directory are reported as
+/// [`VerifyStatus::Missing`]. All three are non-failures — only [`VerifyStatus::Mismatch`] indicates a corrupted file.
 ///
 /// `revision` defaults to `"main"` when `None`. Requires network access for
 /// the metadata fetch; the per-file digest computation is local-only.
@@ -2426,18 +2432,25 @@ pub async fn verify_cache(
     verify_cache_with_progress(repo_id, token, revision, |_| {}).await
 }
 
+/// The largest file the Hub stores in git itself, in bytes (10 MiB): above
+/// it, a file goes through LFS or Xet. Of 3,345 files listed without an LFS
+/// entry in 193 public repos on 2027-01-01, the largest held 9.52 MiB.
+const MAX_GIT_STORED_BYTES: u64 = 10 * 1024 * 1024;
+
 /// A listed file's status when it can be decided without reading the file:
 /// [`VerifyStatus::Missing`] when it is not in the snapshot, whether or not
 /// it has an LFS hash, then [`VerifyStatus::Skipped`] when it is there with
-/// no LFS hash to check against; `None` when it is there with one, and must
-/// be hashed.
+/// no LFS hash to check against, or [`VerifyStatus::NoSha256`] when its
+/// `size` is more than [`MAX_GIT_STORED_BYTES`]; `None` when it is there with
+/// a hash, and must be hashed.
 ///
 /// Until v0.14.0 a file with no LFS hash was `Skipped` before its presence
 /// was looked at, so a small git-stored file never downloaded read
 /// `no LFS hash` instead of `not cached`, against [`verify_cache`]'s doc.
-const fn status_before_hashing(has_lfs: bool, present: bool) -> Option<VerifyStatus> {
+const fn status_before_hashing(has_lfs: bool, present: bool, size: u64) -> Option<VerifyStatus> {
     match (present, has_lfs) {
         (false, _) => Some(VerifyStatus::Missing),
+        (true, false) if size > MAX_GIT_STORED_BYTES => Some(VerifyStatus::NoSha256),
         (true, false) => Some(VerifyStatus::Skipped),
         (true, true) => None,
     }
@@ -2530,7 +2543,9 @@ where
             has_lfs,
         });
 
-        let decided = status_before_hashing(has_lfs, exists);
+        // The listed size, not the local one: a truncated file is still large.
+        let listed_size = remote.size.unwrap_or(local_size);
+        let decided = status_before_hashing(has_lfs, exists, listed_size);
         let status = match (decided, remote.sha256.as_deref(), local_path.as_deref()) {
             (Some(status), _, _) => status,
             // `status_before_hashing` decides every file that is absent or has
@@ -2687,20 +2702,43 @@ mod tests {
         // The case `cache verify gpt2` showed: a small git-stored file never
         // downloaded read `no LFS hash` (Skipped) until v0.14.0.
         assert!(matches!(
-            status_before_hashing(false, false),
+            status_before_hashing(false, false, 0),
             Some(VerifyStatus::Missing)
         ));
         assert!(matches!(
-            status_before_hashing(true, false),
+            status_before_hashing(true, false, 0),
             Some(VerifyStatus::Missing)
         ));
         assert!(matches!(
-            status_before_hashing(false, true),
+            status_before_hashing(false, true, 0),
             Some(VerifyStatus::Skipped)
         ));
         assert!(
-            status_before_hashing(true, true).is_none(),
+            status_before_hashing(true, true, 0).is_none(),
             "a cached LFS file is hashed"
+        );
+    }
+
+    /// A large file listed without a `SHA256` (a Xet V2 repo) is not taken for
+    /// a small git-stored one, which is what `Skipped` said of it.
+    #[test]
+    fn a_large_file_without_a_sha256_is_said_to_be_unchecked() {
+        let limit = MAX_GIT_STORED_BYTES;
+        assert!(matches!(
+            status_before_hashing(false, true, limit),
+            Some(VerifyStatus::Skipped)
+        ));
+        assert!(matches!(
+            status_before_hashing(false, true, limit + 1),
+            Some(VerifyStatus::NoSha256)
+        ));
+        assert!(matches!(
+            status_before_hashing(false, false, limit + 1),
+            Some(VerifyStatus::Missing)
+        ));
+        assert!(
+            status_before_hashing(true, true, limit + 1).is_none(),
+            "with a hash, it is hashed"
         );
     }
 
