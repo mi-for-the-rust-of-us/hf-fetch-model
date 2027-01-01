@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.4] — Each model downloaded and counted once
+
 ### Added
 
 - **`inspect --variant <NAME>`, and `diff --variant-a` / `--variant-b`,** read
