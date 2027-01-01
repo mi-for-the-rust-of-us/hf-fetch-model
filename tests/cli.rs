@@ -3794,6 +3794,51 @@ fn files_of_one_folder_sharing_a_tensor_name_are_reported() {
 }
 
 #[test]
+fn json_objects_report_what_was_left_out() {
+    let dir = temp_hf_home();
+    stage_pipeline_repo(dir.path());
+    let json = |args: &[&str]| {
+        let (stdout, stderr, success) = run(hf_fm().env("HF_HOME", dir.path()).args(args));
+        assert!(success, "{args:?} should succeed: {stderr}");
+        parse_json(&stdout)
+    };
+    let size = safetensors_named("half").len();
+    let expected = serde_json::json!([
+        {"filename": "all_in_one.safetensors", "size": safetensors_named("single").len(),
+         "reason": "not_in_pipeline"},
+        {"filename": "unet/diffusion_pytorch_model.fp16.safetensors", "size": size,
+         "reason": "variant"},
+    ]);
+    for view in [&["--dtypes"][..], &["--tree"], &["--group-by", "unet"]] {
+        let mut args = vec!["inspect", "test-org/pipe", "--cached", "--json"];
+        args.extend_from_slice(view);
+        assert_eq!(json(&args).get("left_out"), Some(&expected), "{view:?}");
+    }
+    let diff = json(&[
+        "diff",
+        "test-org/pipe",
+        "test-org/pipe",
+        "--cached",
+        "--json",
+    ]);
+    for side in ["/left_out/a", "/left_out/b"] {
+        assert_eq!(diff.pointer(side), Some(&expected), "{side}");
+    }
+    // The per-file array keeps its shape, and one file has nothing to leave out.
+    assert!(json(&["inspect", "test-org/pipe", "--cached", "--json"]).is_array());
+    let file = "unet/diffusion_pytorch_model.safetensors";
+    let one = json(&[
+        "inspect",
+        "test-org/pipe",
+        file,
+        "--cached",
+        "--dtypes",
+        "--json",
+    ]);
+    assert_eq!(one.get("left_out"), None);
+}
+
+#[test]
 fn download_variant_needs_the_safetensors_preset() {
     for args in [
         &["org/model", "--variant", "fp16", "--dry-run"][..],

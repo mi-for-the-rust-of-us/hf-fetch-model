@@ -8460,6 +8460,14 @@ fn tensors_by_name(
     tensors
 }
 
+/// One side of a `diff`, as [`collect_repo_tensors`] read it.
+struct RepoHeaders {
+    /// The header of each file read, by filename.
+    files: Vec<(String, inspect::SafetensorsHeaderInfo)>,
+    /// The `.safetensors` files left out.
+    left_out: Vec<inspect::LeftOutFile>,
+}
+
 /// Reads the tensor headers of one side of a `diff`, file by file.
 ///
 /// Only the `.safetensors` files a loader would read are read (from the cache
@@ -8470,13 +8478,16 @@ fn collect_repo_tensors(
     variant: Option<&str>,
     token: Option<&str>,
     cached: bool,
-) -> Result<Vec<(String, inspect::SafetensorsHeaderInfo)>, FetchError> {
+) -> Result<RepoHeaders, FetchError> {
     let config = repo_read_config(revision, token, variant)?;
     if cached {
         let detailed =
             inspect::inspect_repo_safetensors_cached_detailed_with_config(repo_id, &config)?;
         print_selection_notes(Some(repo_id), &detailed);
-        Ok(detailed.shards)
+        Ok(RepoHeaders {
+            files: detailed.shards,
+            left_out: detailed.left_out,
+        })
     } else {
         let rt = tokio::runtime::Runtime::new().map_err(|e| FetchError::Io {
             path: PathBuf::from("<runtime>"),
@@ -8486,11 +8497,14 @@ fn collect_repo_tensors(
             inspect::inspect_repo_safetensors_detailed_with_config(repo_id, &config),
         )?;
         print_selection_notes(Some(repo_id), &remote_results);
-        Ok(remote_results
-            .shards
-            .into_iter()
-            .map(|(name, info, _source)| (name, info))
-            .collect())
+        Ok(RepoHeaders {
+            files: remote_results
+                .shards
+                .into_iter()
+                .map(|(name, info, _source)| (name, info))
+                .collect(),
+            left_out: remote_results.left_out,
+        })
     }
 }
 
@@ -8519,17 +8533,17 @@ fn run_diff(
     limit: Option<usize>,
     json: bool,
 ) -> Result<(), FetchError> {
-    let files_a = collect_repo_tensors(repo_a, revision_a, variant_a, token, cached)
+    let side_a = collect_repo_tensors(repo_a, revision_a, variant_a, token, cached)
         .map_err(|e| enrich_gated_content_error(e, repo_a, token))?;
-    let files_b = collect_repo_tensors(repo_b, revision_b, variant_b, token, cached)
+    let side_b = collect_repo_tensors(repo_b, revision_b, variant_b, token, cached)
         .map_err(|e| enrich_gated_content_error(e, repo_b, token))?;
 
     // A folder qualified on one side is qualified on both, or the same
     // tensor would have two names.
-    let mut qualified = folders_sharing_names(&files_a);
-    qualified.extend(folders_sharing_names(&files_b));
-    let tensors_a = tensors_by_name(repo_a, files_a, &qualified);
-    let tensors_b = tensors_by_name(repo_b, files_b, &qualified);
+    let mut qualified = folders_sharing_names(&side_a.files);
+    qualified.extend(folders_sharing_names(&side_b.files));
+    let tensors_a = tensors_by_name(repo_a, side_a.files, &qualified);
+    let tensors_b = tensors_by_name(repo_b, side_b.files, &qualified);
 
     // Text mode only: report every empty repo up front with a friendly hint
     // — checking both sides, not just A, so fixing repo A doesn't just
@@ -8602,8 +8616,22 @@ fn run_diff(
     // JSON output mode.
     if json {
         return print_diff_json(
-            repo_a, repo_b, &tensors_a, &tensors_b, &only_a, &only_b, &differ, &matching, filter,
-            dtypes, collapse, limit,
+            repo_a,
+            repo_b,
+            &tensors_a,
+            &tensors_b,
+            &only_a,
+            &only_b,
+            &differ,
+            &matching,
+            filter,
+            dtypes,
+            collapse,
+            limit,
+            DiffLeftOut {
+                a: side_a.left_out,
+                b: side_b.left_out,
+            },
         );
     }
 
@@ -8810,6 +8838,15 @@ struct DiffTruncation {
     differ: TruncationInfo,
 }
 
+/// The `.safetensors` files left out of each side, with sizes and reasons.
+#[derive(serde::Serialize)]
+struct DiffLeftOut {
+    /// Files of model A left out.
+    a: Vec<inspect::LeftOutFile>,
+    /// Files of model B left out.
+    b: Vec<inspect::LeftOutFile>,
+}
+
 /// Serializable diff result for `--json` output.
 #[derive(serde::Serialize)]
 struct DiffResult {
@@ -8825,6 +8862,8 @@ struct DiffResult {
     differ: Vec<DiffTensorEntry>,
     /// Number of tensors that match exactly.
     matching_count: usize,
+    /// Files left out of each side's read.
+    left_out: DiffLeftOut,
     /// Filter pattern applied, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     filter: Option<String>,
@@ -8857,6 +8896,7 @@ fn print_diff_json(
     dtypes: bool,
     collapse: bool,
     limit: Option<usize>,
+    left_out: DiffLeftOut,
 ) -> Result<(), FetchError> {
     let make_entry = |name: &str,
                       a: Option<&inspect::TensorInfo>,
@@ -8942,6 +8982,7 @@ fn print_diff_json(
             .map(|n| make_entry(n, tensors_a.get(*n), tensors_b.get(*n)))
             .collect(),
         matching_count: matching.len(),
+        left_out,
         filter: filter.map(str::to_owned),
         dtype_histograms,
         collapsed,
@@ -10986,6 +11027,9 @@ struct TreeJsonOutput<'a> {
     total_tensors: usize,
     total_params: u64,
     tree: Vec<TreeJsonNode<'a>>,
+    /// Files left out of the read, with sizes and reasons; repo-level reads only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_out: Option<&'a [inspect::LeftOutFile]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gpu_check: Option<serde_json::Value>,
 }
@@ -11036,6 +11080,7 @@ fn print_tree_json(
     tensors: &[inspect::TensorInfo],
     total_tensor_count: usize,
     total_params: u64,
+    left_out: Option<&[inspect::LeftOutFile]>,
     gpu_check: Option<serde_json::Value>,
 ) -> Result<(), FetchError> {
     let forest = collapse_ranges(build_tree(tensors));
@@ -11045,6 +11090,7 @@ fn print_tree_json(
         total_tensors: total_tensor_count,
         total_params,
         tree: tree_to_json(&forest),
+        left_out,
         gpu_check,
     };
     let serialized = serde_json::to_string_pretty(&output)
@@ -11454,6 +11500,7 @@ fn run_inspect_single(
             &info.tensors,
             total_tensor_count,
             total_params,
+            None,
             gpu_check_value,
         );
     }
@@ -11464,6 +11511,7 @@ fn run_inspect_single(
             &info.tensors,
             total_tensor_count,
             total_params,
+            None,
             gpu_check_value,
         );
     }
@@ -11474,7 +11522,7 @@ fn run_inspect_single(
     {
         let matcher = compile_group_by_pattern(pattern)?;
         let rollup = compute_group_by_rollup(&info.tensors, &matcher);
-        return print_group_by_summary_json(pattern, &rollup, gpu_check_value);
+        return print_group_by_summary_json(pattern, &rollup, None, gpu_check_value);
     }
 
     if json {
@@ -11909,6 +11957,7 @@ fn run_inspect_repo(
             run_inspect_repo_aggregated(
                 repo_id,
                 &results,
+                &detailed.left_out,
                 json,
                 filter,
                 dtypes,
@@ -11984,6 +12033,7 @@ fn run_inspect_repo(
         run_inspect_repo_aggregated(
             repo_id,
             &mapped,
+            &detailed.left_out,
             json,
             filter,
             dtypes,
@@ -12028,6 +12078,7 @@ fn run_inspect_repo(
 fn run_inspect_repo_aggregated(
     repo_id: &str,
     results: &[(String, inspect::SafetensorsHeaderInfo)],
+    left_out: &[inspect::LeftOutFile],
     json: bool,
     filter: Option<&str>,
     dtypes: bool,
@@ -12131,6 +12182,7 @@ fn run_inspect_repo_aggregated(
             &tensors_owned,
             total_tensor_count,
             total_params,
+            Some(left_out),
             gpu_check_value,
         );
     }
@@ -12141,6 +12193,7 @@ fn run_inspect_repo_aggregated(
             &tensors_owned,
             total_tensor_count,
             total_params,
+            Some(left_out),
             gpu_check_value,
         );
     }
@@ -12151,7 +12204,7 @@ fn run_inspect_repo_aggregated(
     {
         let matcher = compile_group_by_pattern(pattern)?;
         let rollup = compute_group_by_rollup(&tensors_owned, &matcher);
-        return print_group_by_summary_json(pattern, &rollup, gpu_check_value);
+        return print_group_by_summary_json(pattern, &rollup, Some(left_out), gpu_check_value);
     }
 
     // Plain `--json` at the repo level on the aggregation path (forced by
@@ -12162,7 +12215,7 @@ fn run_inspect_repo_aggregated(
     // it, `run_inspect_repo` takes the non-aggregation path and returns
     // the historical array.
     if json {
-        return print_multi_file_json_with_gpu_check(results, filter, gpu_check_value);
+        return print_multi_file_json_with_gpu_check(results, filter, left_out, gpu_check_value);
     }
 
     // `--check-gpu` alone (or with `--filter`, no `--tree` / `--dtypes` /
@@ -12376,6 +12429,9 @@ struct DtypeSummaryJson<'a> {
     dtypes: Vec<DtypeGroup<'a>>,
     total_tensors: usize,
     total_params: u64,
+    /// Files left out of the read, with sizes and reasons; repo-level reads only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_out: Option<&'a [inspect::LeftOutFile]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gpu_check: Option<serde_json::Value>,
 }
@@ -12412,6 +12468,7 @@ fn print_dtype_summary_json(
     tensors: &[inspect::TensorInfo],
     total_tensor_count: usize,
     total_params: u64,
+    left_out: Option<&[inspect::LeftOutFile]>,
     gpu_check: Option<serde_json::Value>,
 ) -> Result<(), FetchError> {
     let rows = compute_dtype_groups(tensors);
@@ -12427,6 +12484,7 @@ fn print_dtype_summary_json(
             .collect(),
         total_tensors: total_tensor_count,
         total_params,
+        left_out,
         gpu_check,
     };
     let serialized = serde_json::to_string_pretty(&output)
@@ -12696,6 +12754,9 @@ struct GroupByJson<'a> {
     layer_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     per_layer_bytes: Option<u64>,
+    /// Files left out of the read, with sizes and reasons; repo-level reads only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_out: Option<&'a [inspect::LeftOutFile]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gpu_check: Option<serde_json::Value>,
 }
@@ -12704,6 +12765,7 @@ struct GroupByJson<'a> {
 fn print_group_by_summary_json(
     pattern: &str,
     rollup: &GroupByRollup,
+    left_out: Option<&[inspect::LeftOutFile]>,
     gpu_check: Option<serde_json::Value>,
 ) -> Result<(), FetchError> {
     let output = GroupByJson {
@@ -12723,6 +12785,7 @@ fn print_group_by_summary_json(
         total_bytes: rollup.total_bytes,
         layer_count: rollup.layer_count,
         per_layer_bytes: rollup.per_layer_bytes,
+        left_out,
         gpu_check,
     };
     let serialized = serde_json::to_string_pretty(&output)
@@ -12885,6 +12948,7 @@ fn print_multi_file_json(
 /// ```jsonc
 /// {
 ///   "files": [["filename", { /* SafetensorsHeaderInfo */ }], ...],
+///   "left_out": [{ "filename": "...", "size": 1, "reason": "variant" }, ...],
 ///   "gpu_check": { /* see gpu_check::gpu_check_json */ }  // omitted when --check-gpu absent
 /// }
 /// ```
@@ -12896,6 +12960,7 @@ fn print_multi_file_json(
 fn print_multi_file_json_with_gpu_check(
     results: &[(String, inspect::SafetensorsHeaderInfo)],
     filter: Option<&str>,
+    left_out: &[inspect::LeftOutFile],
     gpu_check: Option<serde_json::Value>,
 ) -> Result<(), FetchError> {
     let files_payload: Vec<(String, inspect::SafetensorsHeaderInfo)> = if let Some(pattern) = filter
@@ -12935,6 +13000,11 @@ fn print_multi_file_json_with_gpu_check(
     top.insert(
         "files".to_owned(),
         serde_json::to_value(&files_payload)
+            .map_err(|e| FetchError::Http(format!("failed to serialize JSON: {e}")))?,
+    );
+    top.insert(
+        "left_out".to_owned(),
+        serde_json::to_value(left_out)
             .map_err(|e| FetchError::Http(format!("failed to serialize JSON: {e}")))?,
     );
     if let Some(gc) = gpu_check {
@@ -13527,9 +13597,9 @@ fn run_list_files(
             &builder.build()?,
         ))?;
         print_plan_notes(&detailed);
-        detailed.left_out
+        Some(detailed.left_out)
     } else {
-        Vec::new()
+        None
     };
 
     // Apply glob filters.
@@ -13538,7 +13608,10 @@ fn run_list_files(
         .filter(|f| {
             // BORROW: explicit .as_str() instead of Deref coercion
             file_matches(f.filename.as_str(), include.as_ref(), exclude.as_ref())
-                && !left_out.iter().any(|out| out.filename == f.filename)
+                && !left_out
+                    .iter()
+                    .flatten()
+                    .any(|out| out.filename == f.filename)
         })
         .collect();
 
@@ -13581,7 +13654,13 @@ fn run_list_files(
     // JSON output mode: serialize the filtered list (and cache state, when
     // requested) instead of printing the human table.
     if json {
-        return print_list_files_json(repo_id, &filtered, &cache_marks, show_cached);
+        return print_list_files_json(
+            repo_id,
+            &filtered,
+            left_out.as_deref(),
+            &cache_marks,
+            show_cached,
+        );
     }
 
     // Compute file-name column width from the actual data.
@@ -13710,11 +13789,15 @@ struct ListFileEntry {
 
 /// Serializable result for `list-files --json`.
 #[derive(serde::Serialize)]
-struct ListFilesResult {
+struct ListFilesResult<'a> {
     /// Repository identifier.
     repo_id: String,
     /// Per-file entries (after `--filter` / `--exclude` / `--preset`).
     files: Vec<ListFileEntry>,
+    /// Files `--preset safetensors` leaves out, with sizes and reasons;
+    /// present only with that preset. Not counted in the totals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_out: Option<&'a [inspect::LeftOutFile]>,
     /// Total bytes across all listed files (equals the sum of `files[].size`).
     total_bytes: u64,
     /// Number of files listed.
@@ -13740,6 +13823,7 @@ struct ListFilesResult {
 fn print_list_files_json(
     repo_id: &str,
     files: &[repo::RepoFile],
+    left_out: Option<&[inspect::LeftOutFile]>,
     cache_marks: &[FileCacheState],
     show_cached: bool,
 ) -> Result<(), FetchError> {
@@ -13792,6 +13876,7 @@ fn print_list_files_json(
         repo_id: repo_id.to_owned(),
         file_count: entries.len(),
         files: entries,
+        left_out,
         total_bytes,
         cached_count: if show_cached {
             Some(cached_count)

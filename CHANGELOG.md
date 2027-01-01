@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read. `FetchConfigBuilder::follow_loader` turns the selection on or off.
 - **`cache::repo_status_with_config`** compares the cache with what a
   download under that config would fetch.
+- **`--json` reports `left_out`** (filename, size and reason) in every
+  output that is an object: `inspect <repo>` with `--dtypes`, `--tree`,
+  `--group-by` or `--check-gpu`, `diff` (one list per side), and
+  `list-files --preset safetensors`. Plain `inspect <repo> --json` is still
+  the bare array of files it has always been, so the notes stay on stderr
+  there.
 - **`LeftOutFile::reason` says why a file was left out** (`LeftOutReason`:
   `NotInIndex`, `Variant`, `NotInPipeline`, `SecondCopy`), and
   `RepoSafetensors::pipeline_unread` says when a `model_index.json` could
