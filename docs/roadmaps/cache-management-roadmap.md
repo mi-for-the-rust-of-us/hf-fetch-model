@@ -1461,7 +1461,7 @@ Left as it is: a file listed at one size and cached at another is not reported a
 **Status: shipped** as v0.14.5 on 2027-01-01 (tag `v0.14.5`, published through Trusted Publishing), from [#45](https://github.com/mi-for-the-rust-of-us/hf-fetch-model/pull/45): the three items that need no probe. The suite passed on macOS too (an M5 Pro, 1,043 tests). Checking by Xet hash and finding blobs by etag still wait for a public Xet V2 repo.
 ---
 
-### v0.14.6 — The KV cache of MLA models
+### v0.14.6 — The KV cache of MLA models ✓
 
 **Theme.** `--check-gpu --context N` sizes the KV cache of every attention layout hf-fm knows but one. For multi-head latent attention (MLA: DeepSeek, Kimi K2, GLM-5) it prints `skipped` and judges the weights alone. `loadmaster`, `sift` and `xpeek` size it, which makes this hf-fm's clearest gap in the [ecosystem survey](../rust-ecosystem-comparison.md).
 
@@ -1533,6 +1533,8 @@ The plan held, with `index_topk_freq` read as well. **The review** (commit 4, by
 5. **No test held the list of model types.** One does now.
 
 Left as it is: a config that gives its indexer layout only as `index_topk_pattern` is counted as if every layer had one, which overestimates.
+
+**Status: shipped** as v0.14.6 on 2027-01-01 (tag `v0.14.6`, published through Trusted Publishing), from [#46](https://github.com/mi-for-the-rust-of-us/hf-fetch-model/pull/46). On macOS (an M5 Pro), the suite passed, and `--check-gpu` on Youtu-LLM-2B gave the same weights and KV cache as on Windows.
 
 ---
 
