@@ -561,7 +561,10 @@ impl CheckPlan {
             return Ok(Outcome::Checked);
         }
         let object_id = crate::checksum::git_sha256_hex_of_file(path)?;
-        Ok(if names.is_some_and(|names| names.contains(&object_id)) {
+        let named_by_git = names
+            .zip(object_id)
+            .is_some_and(|(names, id)| names.contains(&id));
+        Ok(if named_by_git {
             Outcome::Checked
         } else if self.other_lens.contains(&len) {
             Outcome::Unchecked
@@ -588,7 +591,7 @@ fn is_snapshot_file(rel: &Path) -> bool {
 /// plan into a different relink, or in any of the ways [`plan_relink`]
 /// refuses.
 /// Returns [`FetchError::InvalidArgument`] if a file of the copy does not
-/// hash to the `SHA256` it is checked against, if the copy changed while it
+/// hash to the blob name it is checked against, if the copy changed while it
 /// was checked, or if a link to it does not read as the copy.
 /// Returns [`FetchError::Io`] if the new link cannot be made, the old one
 /// removed, or the new one renamed onto the entry, or on any other
@@ -1257,7 +1260,9 @@ mod tests {
         let blobs = blobs_dir(&f.repo);
         let config = blobs.join("config");
         std::fs::write(&config, b"{}").unwrap();
-        let id = crate::checksum::git_sha256_hex_of_file(&config).unwrap();
+        let id = crate::checksum::git_sha256_hex_of_file(&config)
+            .unwrap()
+            .unwrap();
         std::fs::rename(&config, blobs.join(&id)).unwrap();
         let (old, new_dir) = moved_and_copied(&f);
         let _away = take_away(&old);

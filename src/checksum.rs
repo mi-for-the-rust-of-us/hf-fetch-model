@@ -72,6 +72,12 @@ pub(crate) fn sha256_hex_of_file(path: &Path) -> Result<String, std::io::Error> 
     hash_to_end(file, Sha256::new())
 }
 
+/// The largest file the Hub stores in git itself, in bytes (10 MiB): above
+/// it, a file goes through LFS or Xet, as smaller ones may too. Of 3,345
+/// files listed without an LFS entry in 193 public repos on 2027-01-01, the
+/// largest held 9.52 MiB.
+pub(crate) const MAX_GIT_STORED_BYTES: u64 = 10 * 1024 * 1024;
+
 /// Computes the object ID a file has in a git repository whose hash is
 /// `SHA256`: the digest of the header `blob <length>` and a NUL byte, then
 /// the content.
@@ -79,27 +85,35 @@ pub(crate) fn sha256_hex_of_file(path: &Path) -> Result<String, std::io::Error> 
 /// The Hub names a git-stored file's blob by it in such a repo (new in
 /// v0.14.5), and it has the 64 hex digits of an LFS file's `SHA256`.
 ///
+/// Returns `None`, without reading the file, when it is larger than
+/// [`MAX_GIT_STORED_BYTES`]: no blob can then be named by it. This is the
+/// rule `huggingface_hub` applies too.
+///
 /// # Errors
 ///
 /// Returns [`std::io::Error`] if the file cannot be read.
-pub(crate) fn git_sha256_hex_of_file(path: &Path) -> Result<String, std::io::Error> {
+pub(crate) fn git_sha256_hex_of_file(path: &Path) -> Result<Option<String>, std::io::Error> {
     let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > MAX_GIT_STORED_BYTES {
+        return Ok(None);
+    }
     let mut hasher = Sha256::new();
-    hasher.update(format!("blob {}\0", file.metadata()?.len()));
-    hash_to_end(file, hasher)
+    hasher.update(format!("blob {len}\0"));
+    hash_to_end(file, hasher).map(Some)
 }
 
 /// Whether `name`, a blob name of 64 hex digits, names the content of the
 /// file at `path`, whose `SHA256` is `digest`: as that `SHA256` (an LFS
 /// file), or as its `SHA256` git object ID (a git-stored file).
 ///
-/// The file is read only when `name` is not `digest`.
+/// The file is read only when `name` is not `digest` and git can hold it.
 ///
 /// # Errors
 ///
 /// Returns [`std::io::Error`] if the file has to be read and cannot be.
 pub(crate) fn names_content(name: &str, digest: &str, path: &Path) -> Result<bool, std::io::Error> {
-    Ok(name == digest || git_sha256_hex_of_file(path)? == name)
+    Ok(name == digest || git_sha256_hex_of_file(path)?.is_some_and(|id| id == name))
 }
 
 /// Feeds the rest of `file` to `hasher` in 8 KiB chunks and returns the
@@ -185,8 +199,24 @@ mod tests {
         ] {
             let path = dir.path().join("file");
             std::fs::write(&path, content).unwrap();
-            assert_eq!(git_sha256_hex_of_file(&path).unwrap(), id, "{content:?}");
+            assert_eq!(
+                git_sha256_hex_of_file(&path).unwrap().as_deref(),
+                Some(id),
+                "{content:?}"
+            );
         }
+    }
+
+    /// A file too large for git is not read for an object ID it cannot have.
+    #[test]
+    fn a_file_too_large_for_git_has_no_object_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_GIT_STORED_BYTES).unwrap();
+        assert!(git_sha256_hex_of_file(&path).unwrap().is_some());
+        file.set_len(MAX_GIT_STORED_BYTES + 1).unwrap();
+        assert_eq!(git_sha256_hex_of_file(&path).unwrap(), None);
     }
 
     #[test]
@@ -195,7 +225,7 @@ mod tests {
         let path = dir.path().join("file");
         std::fs::write(&path, "hello\n").unwrap();
         let digest = sha256_hex_of_file(&path).unwrap();
-        let object_id = git_sha256_hex_of_file(&path).unwrap();
+        let object_id = git_sha256_hex_of_file(&path).unwrap().unwrap();
         assert_ne!(digest, object_id);
         assert!(names_content(&digest, &digest, &path).unwrap());
         assert!(names_content(&object_id, &digest, &path).unwrap());

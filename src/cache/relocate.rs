@@ -240,7 +240,7 @@ pub struct MovePlan {
     /// Bytes those files hold, which [`apply_move`] reads (new in v0.14.0).
     pub bytes_to_hash: u64,
     /// For a relink, the files of the copy its offline check cannot reach
-    /// without reading them: blobs named by a git hash, and snapshot files of
+    /// without reading them: blobs named by a 40-digit git hash, and snapshot files of
     /// no `SHA256`-named blob's length (new in v0.14.0). A hashed snapshot
     /// file can still end unchecked; [`MoveReport::unchecked_files`] has the
     /// final count. `0` for a move.
@@ -322,7 +322,7 @@ pub struct MoveReport {
     /// kept as they were. Their bytes are not hashed again, so a blob among
     /// them whose content does not match its name is not reported in
     /// [`name_mismatches`](Self::name_mismatches) (`hf-fm cache verify`
-    /// checks every blob).
+    /// checks the LFS files).
     pub resumed_files: usize,
     /// Bytes those files hold.
     pub resumed_bytes: u64,
@@ -361,11 +361,12 @@ pub struct MoveReport {
     /// Bytes those files hold (new in v0.14.0).
     pub hashed_bytes: u64,
     /// For a relink, the files no `SHA256` name could check (new in
-    /// v0.14.0): blobs named by a git hash, snapshot files of no hex-named
+    /// v0.14.0): blobs named by a 40-digit git hash, snapshot files of no hex-named
     /// blob's length, and those of such a length whose digest matches none
     /// of the `SHA256` names of that length while a blob named by a git hash
     /// has that length too (it may be that git file; its bytes are not
-    /// compared). `hf-fm cache verify` checks them against the Hub.
+    /// compared). `hf-fm cache verify` checks the LFS files among
+    /// them against the Hub.
     pub unchecked_files: usize,
     /// For a relink, the links of the old target that are files of the
     /// length they resolve to in the copy, as a copy tool that follows links
@@ -605,7 +606,7 @@ pub fn apply_move(plan: &MovePlan, keep_original: bool) -> Result<MoveReport, Fe
 /// plan into a different move, or in any of the ways [`plan_move`] (or, for
 /// a relink, [`plan_relink`]) refuses.
 /// Returns [`FetchError::InvalidArgument`] if a file of a relink's copy does
-/// not hash to the `SHA256` it is checked against, if the copy changed while
+/// not hash to the blob name it is checked against, if the copy changed while
 /// it was checked, or if a link to it does not read as the copy (the cache
 /// entry is then left as it was).
 /// Returns [`FetchError::InvalidArgument`] if a kept original is in the way
@@ -2705,7 +2706,9 @@ mod tests {
         let blobs = crate::cache_layout::blobs_dir(&f.repo);
         let config = blobs.join("config");
         std::fs::write(&config, b"{}").unwrap();
-        let id = crate::checksum::git_sha256_hex_of_file(&config).unwrap();
+        let id = crate::checksum::git_sha256_hex_of_file(&config)
+            .unwrap()
+            .unwrap();
         std::fs::rename(&config, blobs.join(id)).unwrap();
         let report = apply_move(&plan(&f, &f.dest).unwrap(), false).unwrap();
         assert!(

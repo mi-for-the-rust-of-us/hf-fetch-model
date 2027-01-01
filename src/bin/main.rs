@@ -532,9 +532,10 @@ See also: hf-fm list-families, hf-fm discover")]
         /// Hash every duplicated copy and compare it with its blob.
         ///
         /// Duplicates are found by length, which is cheap and almost always
-        /// right; this reads every copy once (tens of GiB take minutes) and
+        /// right; this reads every copy (tens of GiB take minutes) and
         /// confirms each against the blob's `SHA256` name. Git-stored files,
-        /// whose blob is named by a git hash, are reported as unverifiable.
+        /// whose blob is named by a 40-digit git hash in most repos, are
+        /// reported as unverifiable.
         #[arg(long, conflicts_with = "tree")]
         verify_duplicates: bool,
         /// Output disk usage as JSON (flat by default; `--tree` nests files per repo).
@@ -839,7 +840,8 @@ enum CacheCommands {
         dry_run: bool,
 
         /// Also hash each copy and check it against the `SHA256` its blob is
-        /// named by (LFS files); a pair that does not match is left alone.
+        /// named by (LFS files, and git-stored ones in a repo whose git hash
+        /// is `SHA256`); a pair that does not match is left alone.
         #[arg(long)]
         verify: bool,
     },
@@ -990,7 +992,8 @@ enum CacheCommands {
     ///
     /// Requires network access to fetch the expected digests. Files without
     /// LFS metadata (small git-stored files such as `config.json`) are
-    /// skipped. The command exits non-zero if any file fails verification,
+    /// skipped; one over 10 MiB, as in a Xet V2 repo, reads `NOT CHECKED` and
+    /// is warned about. The command exits non-zero if any file fails verification,
     /// so it composes cleanly into CI / cron checks.
     Verify {
         /// Repository identifier or numeric index from `du` output.
@@ -4003,7 +4006,7 @@ fn du_listing() -> Result<Vec<cache::CachedModelSummary>, FetchError> {
 /// (`du --verify-duplicates`).
 #[derive(Default, serde::Serialize)]
 struct DuplicateVerification {
-    /// Copies whose `SHA256` equals their blob's name.
+    /// Copies with one of the hashes their blob's name can be.
     identical: usize,
     /// Bytes in the `identical` copies.
     identical_bytes: u64,
@@ -4106,8 +4109,8 @@ fn print_duplicate_verification(v: &DuplicateVerification) {
     }
     if v.differs > 0 {
         println!(
-            "  {} {} ({}) do not match their blob's name, so they are not duplicates \
-             (or the repo is a Xet V2 one, which hf-fm cannot check yet):",
+            "  Not matching the blob's name: {} {} ({}), so not duplicated (or from a Xet V2 \
+             repo, which hf-fm cannot check yet):",
             v.differs,
             pluralize(v.differs, "copy", "copies"),
             format_size(v.differs_bytes),
@@ -7104,7 +7107,7 @@ fn run_cache_move(repo_arg: &str, dir: Option<&Path>, flags: MoveFlags) -> Resul
             eprintln!(
                 "warning: {} is named by neither its SHA-256 nor its git object ID, and was moved as it is: \
                  it was corrupt in the cache, or the repo is a Xet V2 one, which hf-fm cannot check yet \
-                 (`hf-fm cache verify` checks the repo)",
+                 (`hf-fm cache verify` checks LFS files against the Hub, not small git-stored ones)",
                 path.display()
             );
         }
@@ -7652,7 +7655,7 @@ struct VerifyTotals {
     ok: usize,
     /// Files whose `SHA256` does not match.
     mismatch: usize,
-    /// Small git-stored files, which have no LFS hash.
+    /// Files of at most 10 MiB with no LFS hash, git-stored ones mostly.
     skipped: usize,
     /// Files listed but not cached.
     missing: usize,

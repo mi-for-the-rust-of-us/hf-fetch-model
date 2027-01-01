@@ -1235,8 +1235,8 @@ pub fn repo_has_partial_in(repo_type: RepoType, repo_id: &str) -> Result<bool, F
 /// than one plain name ([`crate::cache_layout::is_safe_hub_name`]): every
 /// caller goes on to build `snapshots/<commit_hash>/` from it.
 ///
-/// A revision that is itself a full commit hash (40 hex digits, or 64) usually has
-/// no refs file: `hf-hub` and `huggingface_hub` skip it, since the revision
+/// A revision that is itself a full commit hash (40 hex digits, or 64) usually
+/// has no refs file: `hf-hub` and `huggingface_hub` skip it, since the revision
 /// already names its snapshot. Such a revision resolves to itself when
 /// `snapshots/<revision>/` exists, as `hf-hub` resolves it. `None` therefore
 /// means the revision is not cached; until v0.12.3 a snapshot pinned that
@@ -2319,8 +2319,9 @@ pub enum VerifyStatus {
         /// Actual `SHA256` hex digest computed from the local file.
         actual: String,
     },
-    /// File is in the local snapshot but has no LFS metadata (small
-    /// git-stored file); verification skipped. An absent one is
+    /// File is in the local snapshot but has no LFS metadata: a small
+    /// git-stored file, or one of at most 10 MiB in a Xet V2 repo.
+    /// Verification skipped. An absent one is
     /// [`VerifyStatus::Missing`] (until v0.14.0 it was reported here).
     Skipped,
     /// File is in the local snapshot and larger than a git-stored file can
@@ -2381,8 +2382,8 @@ pub enum VerifyEvent<'a> {
         /// File size in bytes (local size when present, else expected size).
         size: u64,
         /// `true` when the file has LFS metadata (a real `SHA256` computation
-        /// is about to run); `false` when the file is git-stored and will be
-        /// skipped near-instantly.
+        /// is about to run); `false` when it has none and is not hashed: a
+        /// git-stored file, or one of a Xet V2 repo.
         has_lfs: bool,
     },
     /// A file's verification has completed.
@@ -2410,7 +2411,8 @@ pub enum VerifyEvent<'a> {
 /// are reported as [`VerifyStatus::Skipped`], or as
 /// [`VerifyStatus::NoSha256`] when they are too large to be stored in git;
 /// files absent from the snapshot directory are reported as
-/// [`VerifyStatus::Missing`]. All three are non-failures — only [`VerifyStatus::Mismatch`] indicates a corrupted file.
+/// [`VerifyStatus::Missing`]. All three are non-failures: only
+/// [`VerifyStatus::Mismatch`] indicates a corrupted file.
 ///
 /// `revision` defaults to `"main"` when `None`. Requires network access for
 /// the metadata fetch; the per-file digest computation is local-only.
@@ -2432,25 +2434,31 @@ pub async fn verify_cache(
     verify_cache_with_progress(repo_id, token, revision, |_| {}).await
 }
 
-/// The largest file the Hub stores in git itself, in bytes (10 MiB): above
-/// it, a file goes through LFS or Xet. Of 3,345 files listed without an LFS
-/// entry in 193 public repos on 2027-01-01, the largest held 9.52 MiB.
-const MAX_GIT_STORED_BYTES: u64 = 10 * 1024 * 1024;
-
 /// A listed file's status when it can be decided without reading the file:
 /// [`VerifyStatus::Missing`] when it is not in the snapshot, whether or not
 /// it has an LFS hash, then [`VerifyStatus::Skipped`] when it is there with
-/// no LFS hash to check against, or [`VerifyStatus::NoSha256`] when its
-/// `size` is more than [`MAX_GIT_STORED_BYTES`]; `None` when it is there with
+/// no LFS hash to check against, or [`VerifyStatus::NoSha256`] when it is too
+/// large for git ([`MAX_GIT_STORED_BYTES`](crate::checksum::MAX_GIT_STORED_BYTES)); `None` when it is there with
 /// a hash, and must be hashed.
 ///
 /// Until v0.14.0 a file with no LFS hash was `Skipped` before its presence
 /// was looked at, so a small git-stored file never downloaded read
 /// `no LFS hash` instead of `not cached`, against [`verify_cache`]'s doc.
-const fn status_before_hashing(has_lfs: bool, present: bool, size: u64) -> Option<VerifyStatus> {
+///
+/// Its size is the `listed` one when the Hub gives it, not the `local` one: a
+/// truncated file is still a large file.
+fn status_before_hashing(
+    has_lfs: bool,
+    present: bool,
+    listed: Option<u64>,
+    local: u64,
+) -> Option<VerifyStatus> {
+    let size = listed.unwrap_or(local);
     match (present, has_lfs) {
         (false, _) => Some(VerifyStatus::Missing),
-        (true, false) if size > MAX_GIT_STORED_BYTES => Some(VerifyStatus::NoSha256),
+        (true, false) if size > crate::checksum::MAX_GIT_STORED_BYTES => {
+            Some(VerifyStatus::NoSha256)
+        }
         (true, false) => Some(VerifyStatus::Skipped),
         (true, true) => None,
     }
@@ -2543,9 +2551,7 @@ where
             has_lfs,
         });
 
-        // The listed size, not the local one: a truncated file is still large.
-        let listed_size = remote.size.unwrap_or(local_size);
-        let decided = status_before_hashing(has_lfs, exists, listed_size);
+        let decided = status_before_hashing(has_lfs, exists, remote.size, local_size);
         let status = match (decided, remote.sha256.as_deref(), local_path.as_deref()) {
             (Some(status), _, _) => status,
             // `status_before_hashing` decides every file that is absent or has
@@ -2641,7 +2647,8 @@ fn is_sha256_hex(name: &str) -> bool {
 /// [`DuplicateOutcome::Unverifiable`]: its byte comparison belongs to a
 /// command that would act on the pair.
 ///
-/// Slow by design: it reads every copy once. Returns an empty `Vec` for a
+/// Slow by design: it reads every copy, and a small one that does not match
+/// at first a second time. Returns an empty `Vec` for a
 /// repo that is not cached or holds no duplicates.
 ///
 /// # Errors
@@ -2702,19 +2709,19 @@ mod tests {
         // The case `cache verify gpt2` showed: a small git-stored file never
         // downloaded read `no LFS hash` (Skipped) until v0.14.0.
         assert!(matches!(
-            status_before_hashing(false, false, 0),
+            status_before_hashing(false, false, None, 0),
             Some(VerifyStatus::Missing)
         ));
         assert!(matches!(
-            status_before_hashing(true, false, 0),
+            status_before_hashing(true, false, None, 0),
             Some(VerifyStatus::Missing)
         ));
         assert!(matches!(
-            status_before_hashing(false, true, 0),
+            status_before_hashing(false, true, None, 0),
             Some(VerifyStatus::Skipped)
         ));
         assert!(
-            status_before_hashing(true, true, 0).is_none(),
+            status_before_hashing(true, true, None, 0).is_none(),
             "a cached LFS file is hashed"
         );
     }
@@ -2723,21 +2730,25 @@ mod tests {
     /// a small git-stored one, which is what `Skipped` said of it.
     #[test]
     fn a_large_file_without_a_sha256_is_said_to_be_unchecked() {
-        let limit = MAX_GIT_STORED_BYTES;
+        let limit = crate::checksum::MAX_GIT_STORED_BYTES;
         assert!(matches!(
-            status_before_hashing(false, true, limit),
+            status_before_hashing(false, true, Some(limit), limit),
             Some(VerifyStatus::Skipped)
         ));
         assert!(matches!(
-            status_before_hashing(false, true, limit + 1),
+            status_before_hashing(false, true, Some(limit + 1), 5),
             Some(VerifyStatus::NoSha256)
         ));
         assert!(matches!(
-            status_before_hashing(false, false, limit + 1),
+            status_before_hashing(false, true, None, limit + 1),
+            Some(VerifyStatus::NoSha256)
+        ));
+        assert!(matches!(
+            status_before_hashing(false, false, Some(limit + 1), 0),
             Some(VerifyStatus::Missing)
         ));
         assert!(
-            status_before_hashing(true, true, limit + 1).is_none(),
+            status_before_hashing(true, true, Some(limit + 1), limit + 1).is_none(),
             "with a hash, it is hashed"
         );
     }
@@ -3805,7 +3816,11 @@ mod tests {
     #[test]
     fn verify_confirms_a_copy_of_a_blob_named_by_its_sha256_object_id() {
         let (_tmp, repo_dir, blob, snap) = repo_with_blob(100);
-        let named = blob.with_file_name(crate::checksum::git_sha256_hex_of_file(&blob).unwrap());
+        let named = blob.with_file_name(
+            crate::checksum::git_sha256_hex_of_file(&blob)
+                .unwrap()
+                .unwrap(),
+        );
         std::fs::rename(&blob, &named).unwrap();
         let copy = snap.join("config.json");
         std::fs::copy(&named, &copy).unwrap();

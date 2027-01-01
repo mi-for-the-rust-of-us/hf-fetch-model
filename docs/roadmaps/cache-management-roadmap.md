@@ -1443,6 +1443,21 @@ The summary counts those files and their bytes, and a warning goes to stderr. Fi
 - Nothing changed on an ordinary repo: `cache verify`, `du --verify-duplicates` and a `cache move` round trip in a throwaway `HF_HOME`, before and after.
 - The test suite on macOS, run by the maintainer after the merge and before the tag.
 
+#### As implemented
+
+The plan held. One function, `checksum::names_content`, answers for `cache move`, `cache move --relink`'s blobs, `cache dedupe --verify` and `du --verify-duplicates`; a relink's snapshot files are compared with a set of names, so they have their own test of both hashes.
+
+**End to end,** on `hf-internal-testing/tiny-random-gpt2` in a throwaway `HF_HOME`, v0.14.4 against this branch. On the repo as it is, the two gave the same output but for disk space and read speed. With its seven git-stored blobs renamed to their SHA-256 object IDs, v0.14.4 called all seven corrupt or different in `du --verify-duplicates`, `cache move` and `cache dedupe --verify`; this branch confirmed all ten files.
+
+**The review** (commit 6, by a fresh subagent with `huggingface_hub`'s source as the reference) found no corruption newly missed, and four things to fix:
+
+1. **The object ID was computed for a file of any size,** while `huggingface_hub` stops at 10 MiB, the most git holds on the Hub. A large blob that did not match would have been read a second time for nothing, with the progress bar still.
+2. **Messages and docs sent the reader to `cache verify` for files it skips.** It checks the files listed with a SHA-256, not small git-stored ones. The claim was older than this release.
+3. **A Xet V2 file of at most 10 MiB still reads `no LFS hash`.** The listing gives no way known yet to tell it from a git-stored one, so the docs say so.
+4. **"Nothing is known to be wrong" was too strong** for a file whose content was not read.
+
+Left as it is: a file listed at one size and cached at another is not reported as such when it has no SHA-256. That waits with the other Xet V2 items.
+
 ---
 
 ### v0.15.0 — Multi-GPU + multi-context `--check-gpu` matrix

@@ -5790,7 +5790,7 @@ fn du_verify_duplicates_hashes_each_copy_against_its_blob() {
         "du <repo> --verify-duplicates should succeed: {stderr}"
     );
     assert!(
-        stdout.contains("1 copy (6 B) do not match their blob's name, so they are not duplicates"),
+        stdout.contains("Not matching the blob's name: 1 copy (6 B), so not duplicated"),
         "the impostor is named, got:\n{stdout}"
     );
     assert!(

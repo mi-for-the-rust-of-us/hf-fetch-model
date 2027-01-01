@@ -218,10 +218,9 @@ pub fn plan_dedupe(repo_id: &str) -> Result<DedupePlan, FetchError> {
 /// hashed while it is compared, and a pair whose bytes do not hash to the
 /// blob's 64-hex-digit name, as a `SHA256` or as a `SHA256` git object ID, is
 /// skipped as [`HashMismatch`](DedupeSkipReason::HashMismatch); a blob named
-/// otherwise is
-/// linked and counted in [`DedupeReport::unverified`]. The replacement never
-/// leaves the pointer missing: a link is made under a temporary name and
-/// renamed over it.
+/// otherwise is linked and counted in [`DedupeReport::unverified`]. The
+/// replacement never leaves the pointer missing: a link is made under a
+/// temporary name and renamed over it.
 ///
 /// Nothing is touched while a download into the repo is in progress, checked
 /// again before each file because the plan may be old and a download may
@@ -1145,7 +1144,11 @@ mod tests {
     #[test]
     fn verify_confirms_a_blob_named_by_its_sha256_object_id() {
         let (_tmp, repo_dir, blob, snap) = repo("deadbeef", b"{\"a\": 1}");
-        let named = blob.with_file_name(crate::checksum::git_sha256_hex_of_file(&blob).unwrap());
+        let named = blob.with_file_name(
+            crate::checksum::git_sha256_hex_of_file(&blob)
+                .unwrap()
+                .unwrap(),
+        );
         std::fs::rename(&blob, &named).unwrap();
         std::fs::copy(&named, snap.join("config.json")).unwrap();
 

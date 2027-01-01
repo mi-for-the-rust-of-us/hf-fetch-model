@@ -325,7 +325,7 @@ pub fn is_safe_hub_name(name: &str) -> bool {
 
 /// Whether `revision` is a full commit hash: 40 hex digits, or 64 in a repo
 /// whose git hash is `SHA256` (new in v0.14.5). `huggingface_hub` accepts
-/// both, and so does `hf-hub` after 1.0.0, which accepts 40 only.
+/// both, and so does `hf-hub`'s `main` branch; `hf-hub` 1.0.0 accepts 40 only.
 ///
 /// `hf-hub` and `huggingface_hub` write no `refs/<revision>` file for such a
 /// revision, since it already names its snapshot directory, so a cache
