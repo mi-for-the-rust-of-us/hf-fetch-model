@@ -1366,7 +1366,7 @@ Smaller findings were fixed too, in the help, the docs and the annotations, with
 
 ---
 
-### v0.14.5 — Repos whose files have no SHA-256: Xet V2, and SHA-256 git
+### v0.14.5 — Repos whose files have no SHA-256: Xet V2, and SHA-256 git ✓
 
 **Theme.** The Hub is gaining two repo formats, and hf-fm's checks assume neither. An **Xet V2** repo (`storageVersion` 2, in `huggingface_hub` 2.9.0: [#5608](https://github.com/huggingface/huggingface_hub/pull/5608), [#5609](https://github.com/huggingface/huggingface_hub/pull/5609)) tracks its large files by Xet hash, and the Hub gives no SHA-256 for them. A **SHA-256 git** repo (`hashAlgorithm` `sha256`) names its commits and git-stored files with 64 hex digits instead of 40. Found while re-surveying the [ecosystem](../rust-ecosystem-comparison.md) for January 2027.
 
@@ -1458,6 +1458,7 @@ The plan held. One function, `checksum::names_content`, answers for `cache move`
 
 Left as it is: a file listed at one size and cached at another is not reported as such when it has no SHA-256. That waits with the other Xet V2 items.
 
+**Status: shipped** as v0.14.5 on 2027-01-01 (tag `v0.14.5`, published through Trusted Publishing), from [#45](https://github.com/mi-for-the-rust-of-us/hf-fetch-model/pull/45): the three items that need no probe. The suite passed on macOS too (an M5 Pro, 1,043 tests). Checking by Xet hash and finding blobs by etag still wait for a public Xet V2 repo.
 ---
 
 ### v0.15.0 — Multi-GPU + multi-context `--check-gpu` matrix
